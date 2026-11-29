@@ -1,3 +1,9 @@
 # Assignment source PDF and local planning context
 /Engineering_Assignment 29_Nov.pdf
 /context.md
+
+# Local AI instructions and working state
+/AGENTS.md
+/AGENTS.override.md
+/.agents/
+/.codex/
