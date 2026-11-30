@@ -4,8 +4,9 @@ import { useMemo, useState } from "react";
 import { attendanceApi } from "@/lib/api/client";
 import type { Attendance, Employee, Identity } from "@/lib/api/types";
 import { StatusPill } from "@/components/ui/status-pill";
+import { SchedulerConsole } from "@/features/admin/scheduler-console";
 
-type Section = "overview" | "team" | "attendance" | "audit" | "profile";
+type Section = "overview" | "team" | "attendance" | "audit" | "scheduler" | "profile";
 type Props = { section: Section; setSection: (section: Section) => void; identity: Identity; employees: Employee[]; pending: Attendance[]; activeEmployees: number; loading: boolean; refresh: () => void; runAction: (action: () => Promise<unknown>, success: string) => Promise<void>; onViewAudit: (recordId: number) => void };
 const initialForm = { officeId: "101", employeeNumber: "", firstName: "", lastName: "", email: "", phone: "", active: true };
 
@@ -27,6 +28,8 @@ export function AdminWorkspace({ section, setSection, identity, employees, pendi
     await runAction(() => attendanceApi.updateEmployee(identity, person.id, input), "Employee details updated."); setEditing(null);
   };
   const decide = (id: number, decision: "APPROVED" | "REJECTED") => runAction(() => attendanceApi.decide(identity, id, decision), `Attendance ${decision.toLowerCase()}.`);
+
+  if (section === "scheduler") return <SchedulerConsole identity={identity} />;
 
   if (section === "team") return <>
     <PageHeading eyebrow="DIRECTORY" title="People" subtitle="Manage your team and their workspace access." action={<button className="button button-primary" onClick={() => setShowCreate(value => !value)}>＋ Add employee</button>} />

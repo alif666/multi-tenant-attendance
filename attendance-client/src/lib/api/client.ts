@@ -1,4 +1,4 @@
-import type { Attendance, AuditFilters, AuditPage, Employee, Identity, PunchResponse } from "./types";
+import type { Attendance, AuditFilters, AuditPage, Employee, Identity, PunchResponse, SchedulerMetadata, SchedulerRun } from "./types";
 
 async function request<T>(identity: Identity, path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(path, {
@@ -47,4 +47,9 @@ export const attendanceApi = {
     request<PunchResponse>(identity, `/api/v1/attendance/${punch}`, {
       method: "POST", body: JSON.stringify({ officeId, latitude, longitude, accuracyMeters }),
     }),
+  schedulerMetadata: (identity: Identity) => request<SchedulerMetadata>(identity, "/api/v1/scheduler/late-detection/job"),
+  schedulerRuns: (identity: Identity) => request<SchedulerRun[]>(identity, "/api/v1/scheduler/late-detection/runs"),
+  schedulerRun: (identity: Identity, runId: number) => request<SchedulerRun>(identity, `/api/v1/scheduler/late-detection/runs/${runId}`),
+  triggerSchedulerRun: (identity: Identity) => request<SchedulerRun>(identity, "/api/v1/scheduler/late-detection/runs", { method: "POST" }),
+  retrySchedulerRun: (identity: Identity, runId: number) => request<SchedulerRun>(identity, `/api/v1/scheduler/late-detection/runs/${runId}/retry`, { method: "POST" }),
 };
