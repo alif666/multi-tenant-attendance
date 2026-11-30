@@ -2,7 +2,7 @@
 
 Implementation of the Engineering Assignment dated 29 Nov: a small multi-tenant attendance service with a cross-path change log and a distributed late-detection scheduler.
 
-> Project status: foundation environment and database seed are in place. Attendance APIs, change logging, and the distributed scheduler remain to be implemented.
+> Project status: foundation and Milestone 0 attendance/employee APIs are implemented. Change logging and the distributed scheduler remain.
 
 ## Assignment scope
 
@@ -19,7 +19,7 @@ Implementation of the Engineering Assignment dated 29 Nov: a small multi-tenant 
 | Seed data and attendance APIs | Done | Feature-driven employee and attendance APIs use tenant-scoped identity headers; punches persist through Kafka. |
 | Change log coverage and query API | Not started | |
 | Distributed scheduler and recovery | Not started | |
-| Automated tests and reviewer triggers | Not started | |
+| Automated tests and reviewer triggers | In progress | Focused API and service tests cover Milestone 0; change-log and scheduler scenarios remain. |
 
 ## Prerequisites
 
