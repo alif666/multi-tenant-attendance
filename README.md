@@ -4,6 +4,44 @@ Implementation of the Engineering Assignment dated 29 Nov: a small multi-tenant 
 
 > Project status: foundation and Milestone 0 attendance/employee APIs are implemented. Change logging and the distributed scheduler remain.
 
+## Run locally
+
+Requirements: Docker Desktop with Docker Compose v2, Node.js 20.9 or newer, and npm. Clone the repository before following these steps.
+
+### 1. Run the backend
+
+Open a terminal in the repository root and create the local environment file from the committed sample:
+
+```sh
+cp .env.example .env
+```
+
+In PowerShell, use `Copy-Item .env.example .env`. The sample password is for local development only; `.env` is ignored by Git.
+
+Start MySQL, Redis, Kafka, all four backend instances, and the Nginx gateway:
+
+```sh
+docker compose up --build -d
+```
+
+On the first run, Docker downloads the required images and builds the backend image. Wait for startup and confirm `http://localhost:8080/actuator/health` returns `UP`.
+
+### 2. Run the frontend
+
+Keep the backend running. Open a second terminal in the repository root, then run:
+
+```sh
+cd attendance-client
+npm install
+npm run dev
+```
+
+Open `http://localhost:3000`. The frontend sends API requests to the backend at `http://localhost:8080` by default. The Postman collection and environment in `postman/` can be used to check the API without the frontend.
+
+### Stop the backend
+
+From the repository root, run `docker compose down` to stop the services while keeping the database volume. Run `docker compose down -v` to remove the local database volume too.
+
 ## Assignment scope
 
 - **Foundation:** seed tenants, offices, employees, and attendance history; expose attendance and employee APIs; run four backend instances with the database, cache, and queue.
