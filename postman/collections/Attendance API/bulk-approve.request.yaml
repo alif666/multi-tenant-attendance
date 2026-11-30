@@ -1,0 +1,19 @@
+$kind: http-request
+method: POST
+url: '{{base_url}}/api/v1/attendance/bulk-approve'
+order: 12000
+headers:
+  - key: Content-Type
+    value: application/json
+  - key: X-Tenant-Id
+    value: '{{tenant_id}}'
+  - key: X-Actor-Id
+    value: '{{admin_id}}'
+  - key: X-Actor-Role
+    value: ADMIN
+body:
+  type: json
+  content: |-
+    {
+      "attendanceIds": [{{bulk_attendance_id}}]
+    }
