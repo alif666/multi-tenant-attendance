@@ -21,14 +21,14 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @Transactional
 public class EmployeeServiceImpl implements EmployeeService {
-    private final EmployeeRepository employees;
-    private final OfficeRepository offices;
-    private final OfficeAdminRepository officeAdmins;
+    private final EmployeeRepository employeeRepository;
+    private final OfficeRepository officeRepository;
+    private final OfficeAdminRepository officeAdminRepository;
 
-    public EmployeeServiceImpl(EmployeeRepository employees, OfficeRepository offices, OfficeAdminRepository officeAdmins) {
-        this.employees = employees;
-        this.offices = offices;
-        this.officeAdmins = officeAdmins;
+    public EmployeeServiceImpl(EmployeeRepository employeeRepository, OfficeRepository officeRepository, OfficeAdminRepository officeAdminRepository) {
+        this.employeeRepository = employeeRepository;
+        this.officeRepository = officeRepository;
+        this.officeAdminRepository = officeAdminRepository;
     }
 
     @Override
@@ -50,16 +50,16 @@ public class EmployeeServiceImpl implements EmployeeService {
         if (request.getFirstName() != null) employee.setFirstName(requireNonBlank(request.getFirstName(), "firstName"));
         if (request.getLastName() != null) employee.setLastName(requireNonBlank(request.getLastName(), "lastName"));
         if (request.getPhone() != null) employee.setPhone(request.getPhone().isBlank() ? null : request.getPhone().trim());
-        return response(employees.save(employee));
+        return response(employeeRepository.save(employee));
     }
 
     @Override
     @Transactional(readOnly = true)
     public List<EmployeeResponse> list(ActorContext actor) {
         requireAdmin(actor);
-        List<Long> officeIds = officeAdmins.findOfficeIds(actor.tenantId(), actor.actorId());
+        List<Long> officeIds = officeAdminRepository.findOfficeIds(actor.tenantId(), actor.actorId());
         if (officeIds.isEmpty()) return List.of();
-        return employees.findAllByTenantIdAndOfficeIdInOrderById(actor.tenantId(), officeIds).stream().map(this::response).toList();
+        return employeeRepository.findAllByTenantIdAndOfficeIdInOrderById(actor.tenantId(), officeIds).stream().map(this::response).toList();
     }
 
     @Override
@@ -81,7 +81,7 @@ public class EmployeeServiceImpl implements EmployeeService {
                 requireNonBlank(request.lastName(), "lastName"), normalizeEmail(request.email()),
                 request.phone() == null || request.phone().isBlank() ? null : request.phone().trim(),
                 request.active() == null || request.active());
-        return response(employees.save(employee));
+        return response(employeeRepository.save(employee));
     }
 
     @Override
@@ -98,7 +98,7 @@ public class EmployeeServiceImpl implements EmployeeService {
         employee.setEmail(normalizeEmail(request.email()));
         employee.setPhone(request.phone() == null || request.phone().isBlank() ? null : request.phone().trim());
         employee.setActive(request.active());
-        return response(employees.save(employee));
+        return response(employeeRepository.save(employee));
     }
 
     @Override
@@ -108,28 +108,28 @@ public class EmployeeServiceImpl implements EmployeeService {
         requireAdminOffice(actor, employee.getOfficeId());
         // Attendance history has restrictive foreign keys; deactivation is the safe product delete.
         employee.setActive(false);
-        employees.save(employee);
+        employeeRepository.save(employee);
     }
 
     private EmployeeEntity findEmployee(long tenantId, long employeeId) {
-        return employees.findByTenantIdAndId(tenantId, employeeId)
+        return employeeRepository.findByTenantIdAndId(tenantId, employeeId)
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Employee not found"));
     }
 
     private void requireAdminOffice(ActorContext actor, long officeId) {
-        if (offices.findByTenantIdAndId(actor.tenantId(), officeId).isEmpty()) {
+        if (officeRepository.findByTenantIdAndId(actor.tenantId(), officeId).isEmpty()) {
             throw new ApiException(HttpStatus.NOT_FOUND, "Office not found in tenant");
         }
-        if (!officeAdmins.existsByTenantIdAndOfficeIdAndEmployeeId(actor.tenantId(), officeId, actor.actorId())) {
+        if (!officeAdminRepository.existsByTenantIdAndOfficeIdAndEmployeeId(actor.tenantId(), officeId, actor.actorId())) {
             throw new ApiException(HttpStatus.FORBIDDEN, "Admin is not assigned to this office");
         }
     }
 
     private void ensureUnique(long tenantId, String number, String email, Long currentId) {
-        boolean numberUsed = employees.existsByTenantIdAndEmployeeNumber(tenantId, number.trim())
-                && (currentId == null || !employees.findByTenantIdAndId(tenantId, currentId).orElseThrow().getEmployeeNumber().equalsIgnoreCase(number.trim()));
-        boolean emailUsed = employees.existsByTenantIdAndEmail(tenantId, normalizeEmail(email))
-                && (currentId == null || !employees.findByTenantIdAndId(tenantId, currentId).orElseThrow().getEmail().equalsIgnoreCase(normalizeEmail(email)));
+        boolean numberUsed = employeeRepository.existsByTenantIdAndEmployeeNumber(tenantId, number.trim())
+                && (currentId == null || !employeeRepository.findByTenantIdAndId(tenantId, currentId).orElseThrow().getEmployeeNumber().equalsIgnoreCase(number.trim()));
+        boolean emailUsed = employeeRepository.existsByTenantIdAndEmail(tenantId, normalizeEmail(email))
+                && (currentId == null || !employeeRepository.findByTenantIdAndId(tenantId, currentId).orElseThrow().getEmail().equalsIgnoreCase(normalizeEmail(email)));
         if (numberUsed || emailUsed) throw new ApiException(HttpStatus.CONFLICT, "Employee number or email is already in use in this tenant");
     }
 
