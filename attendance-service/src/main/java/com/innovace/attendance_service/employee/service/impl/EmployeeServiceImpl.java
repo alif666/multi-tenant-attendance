@@ -118,9 +118,12 @@ public class EmployeeServiceImpl implements EmployeeService {
         requireAdmin(actor);
         EmployeeEntity employee = findEmployee(actor.tenantId(), employeeId);
         requireAdminOffice(actor, employee.getOfficeId());
+        boolean oldActive = employee.isActive();
         // Attendance history has restrictive foreign keys; deactivation is the safe product delete.
         employee.setActive(false);
-        employeeRepository.save(employee);
+        EmployeeEntity saved = employeeRepository.save(employee);
+        auditService.recordEmployeeDeactivation(actor, saved.getId(), oldActive, saved.isActive(),
+                auditService.createOperationContext());
     }
 
     private EmployeeEntity findEmployee(long tenantId, long employeeId) {

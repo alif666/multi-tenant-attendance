@@ -55,7 +55,7 @@ From the repository root, run `docker compose down` to stop the services while k
 |---|---|---|
 | Environment and four instances | Done | Docker Compose starts MySQL, Redis, Kafka, four Spring Boot instances, and an Nginx gateway. |
 | Seed data and attendance APIs | Done | Feature-driven employee and attendance APIs use tenant-scoped identity headers; punches persist through Kafka. |
-| Change log coverage and query API | In progress | Employee phone changes, queued Clock In events, and bulk attendance approvals use the transactional MySQL outbox with retryable delivery; other write paths and the query API remain. |
+| Change log coverage and query API | In progress | Employee phone changes, soft deactivation, queued Clock In events, and bulk attendance approvals use the transactional MySQL outbox with retryable delivery; other write paths remain. Employee history query is tenant and office scoped. |
 | Distributed scheduler and recovery | Not started | |
 | Automated tests and reviewer triggers | In progress | Focused API and service tests cover Milestone 0; change-log and scheduler scenarios remain. |
 
@@ -113,7 +113,7 @@ All API routes use the simulated identity headers `X-Tenant-Id`, `X-Actor-Id`, a
 
 Code is organized by feature. Each feature keeps its service interface in `service`, its `<Feature>ServiceImpl` in `service/impl`, and separate request/response DTOs. Punch events are keyed by employee and office-local work date so Clock In/Out order is preserved; the Kafka consumer idempotently persists them to the UTC attendance schema.
 
-`PATCH /api/v1/employees/me` does not accept a client correlation ID. The audit layer creates a server-generated UUID operation context and saves a normalized phone-change event to `audit_outbox` in the same transaction as the employee repository save. If either write fails, the request transaction rolls back. Each service instance polls the outbox and claims due events using MySQL row locks with `SKIP LOCKED`; audit insertion and marking the event delivered are one transaction. Thus the response waits for the durable employee-plus-outbox write, while the audit query table may lag briefly. Failed deliveries retry with exponential backoff for at most five attempts; exhausted rows stay visible as `FAILED`. The service exposes a failed-event replay operation. For local operator recovery, inspect `audit_outbox` and reset a selected failed row with:
+`PATCH /api/v1/employees/me` does not accept a client correlation ID. The audit layer creates a server-generated UUID operation context and saves a normalized phone-change event to `audit_outbox` in the same transaction as the employee repository save. Employee deactivation uses the same transaction and records `active: true` → `false`; repeating deactivation creates no duplicate event. If either write fails, the request transaction rolls back. Each service instance polls the outbox and claims due events using MySQL row locks with `SKIP LOCKED`; audit insertion and marking the event delivered are one transaction. Thus the response waits for the durable employee-plus-outbox write, while the audit query table may lag briefly. Failed deliveries retry with exponential backoff for at most five attempts; exhausted rows stay visible as `FAILED`. The service exposes a failed-event replay operation. For local operator recovery, inspect `audit_outbox` and reset a selected failed row with:
 
 ```sql
 UPDATE audit_outbox
@@ -121,7 +121,9 @@ SET status = 'PENDING', attempt_count = 0, next_attempt_at_utc = UTC_TIMESTAMP(6
 WHERE id = <event_id> AND status = 'FAILED';
 ```
 
-The server-generated operation UUID and employee actor, role `EMPLOYEE`, and channel `HTTP_API` are retained in both the outbox and delivered audit row. Sending the already-normalized phone creates no event. A queued Clock In uses the same transactional outbox: the consumer writes attendance and its audit event atomically, records the employee as actor, sets channel `QUEUE_CONSUMER`, and uses the punch event ID as its correlation ID. Duplicate Clock In deliveries do not create additional audit events. Bulk approval keeps its single tenant- and office-scoped SQL update. It locks and reads eligible pending IDs first, then batch-inserts one `ATTENDANCE` audit event per updated row in the same transaction. Every event uses the approving admin, role `ADMIN`, channel `HTTP_API`, status change `PENDING` → `APPROVED`, and one shared server-generated correlation ID. The endpoint returns after the approval and outbox rows commit; audit log rows appear as the worker delivers them. Other legacy write paths and the audit query API remain uncovered.
+The server-generated operation UUID and actor, role, and channel `HTTP_API` are retained in both the outbox and delivered audit row. Sending the already-normalized phone creates no event. A queued Clock In uses the same transactional outbox: the consumer writes attendance and its audit event atomically, records the employee as actor, sets channel `QUEUE_CONSUMER`, and uses the punch event ID as its correlation ID. Duplicate Clock In deliveries do not create additional audit events. Bulk approval keeps its single tenant- and office-scoped SQL update. It locks and reads eligible pending IDs first, then batch-inserts one `ATTENDANCE` audit event per updated row in the same transaction. Every event uses the approving admin, role `ADMIN`, channel `HTTP_API`, status change `PENDING` → `APPROVED`, and one shared server-generated correlation ID. The endpoint returns after the approval and outbox rows commit; audit log rows appear as the worker delivers them.
+
+`GET /api/v1/audit?entityType=EMPLOYEE&recordId={employeeId}&page=0&size=20` returns employee history newest first (maximum page size 100). It requires an admin identity, scopes the audit query by tenant, and only returns employees in that admin's assigned offices. Inactive employees remain queryable. The response includes `items` and pagination totals; each item's `changedFields` is a JSON string with old/new values. The query table can lag until the outbox worker delivers a change.
 
 ## Tests and Postman
 
@@ -135,7 +137,7 @@ cd attendance-service
 
 The verified test suite covers tenant/role checks, profile field restrictions, employee CRUD, attendance decisions, tenant-scoped bulk SQL, punch consumer persistence and Clock In auditing, self-service phone outbox behavior, and bulk approval auditing. The queued Clock In scenario verifies the delivered audit row retains the employee actor, `QUEUE_CONSUMER` channel, and punch event correlation ID. The bulk-audit integration scenario approves 500 records and verifies 500 delivered audit rows with the same admin actor and correlation ID; a separate scenario verifies approval rollback when outbox insertion fails. Outbox behavior tests also cover retry, replay, and concurrent workers claiming distinct events. The HTTP integration test uses the real MySQL schema and consumer; live Kafka delivery was also exercised through the Compose gateway.
 
-The standard Postman collection and environment exports are `postman/Attendance API.postman_collection.json` and `postman/Local.environment.json`. Import both files, then select **Local** as the active environment. The collection includes all 13 API requests, request chaining scripts, and collection defaults; environment-specific values can be edited in Postman without adding credentials to Git. Use the same JSON files with the Postman CLI:
+The standard Postman collection and environment exports are `postman/Attendance API.postman_collection.json` and `postman/Local.environment.json`. Import both files, then select **Local** as the active environment. The collection includes 14 API requests, request chaining scripts, and collection defaults; environment-specific values can be edited in Postman without adding credentials to Git. Use the same JSON files with the Postman CLI:
 
 ```sh
 postman collection lint "postman/Attendance API.postman_collection.json"
@@ -143,7 +145,7 @@ postman environment lint postman/Local.environment.json
 postman collection run "postman/Attendance API.postman_collection.json" --environment postman/Local.environment.json --no-report-events --bail
 ```
 
-The verified run executes 13 requests with zero failures: health, employee CRUD and self-service, Clock In/Out, pending listing, a single decision, bulk approval, and deactivation. The collection creates a unique test employee and removes it from active service at the end. It uses seeded tenant 1 admin employee 1 and office 101 by default; change its variables to test another tenant. Never add real credentials to the collection or environment.
+The existing verified run executed the original 13 requests with zero failures. The collection now also queries employee audit history after deactivation; this new request has not yet been run in the Postman CLI. The collection creates a unique test employee and removes it from active service before querying its history. It uses seeded tenant 1 admin employee 1 and office 101 by default; change its variables to test another tenant. Never add real credentials to the collection or environment.
 
 ## Tests
 

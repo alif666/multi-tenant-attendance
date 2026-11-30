@@ -54,6 +54,18 @@ public class AuditServiceImpl implements AuditService {
 
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
+    public void recordEmployeeDeactivation(ActorContext actor, long employeeId, boolean oldActive,
+                                           boolean newActive, AuditOperationContext operationContext) {
+        if (oldActive == newActive) return;
+        String changedFields = objectMapper.writeValueAsString(Map.of("active", Map.of(
+                "old", oldActive, "new", newActive)));
+        outboxRepository.save(new AuditOutboxEntry(actor.tenantId(), "EMPLOYEE", Long.toString(employeeId),
+                "UPDATE", changedFields, "USER", Long.toString(actor.actorId()), actor.role().name(),
+                "HTTP_API", operationContext.correlationId()));
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
     public void recordAttendanceBulkApproval(ActorContext actor, List<Long> attendanceIds,
                                              AuditOperationContext operationContext) {
         if (attendanceIds.isEmpty()) return;

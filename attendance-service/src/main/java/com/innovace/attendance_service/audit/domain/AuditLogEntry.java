@@ -73,4 +73,17 @@ public class AuditLogEntry {
         this.channel = channel;
         this.correlationId = correlationId;
     }
+
+    public Long getId() { return id; }
+    public Long getTenantId() { return tenantId; }
+    public String getEntityType() { return entityType; }
+    public String getRecordId() { return recordId; }
+    public String getAction() { return action; }
+    public String getChangedFields() { return changedFields; }
+    public String getActorType() { return actorType; }
+    public String getActorId() { return actorId; }
+    public String getActorRole() { return actorRole; }
+    public LocalDateTime getOccurredAtUtc() { return occurredAtUtc; }
+    public String getChannel() { return channel; }
+    public String getCorrelationId() { return correlationId; }
 }

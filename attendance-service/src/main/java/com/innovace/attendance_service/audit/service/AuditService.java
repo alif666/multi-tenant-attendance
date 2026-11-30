@@ -10,6 +10,9 @@ public interface AuditService {
     void recordEmployeePhoneChange(ActorContext actor, long employeeId, String oldPhone,
                                    String newPhone, AuditOperationContext operationContext);
 
+    void recordEmployeeDeactivation(ActorContext actor, long employeeId, boolean oldActive,
+                                    boolean newActive, AuditOperationContext operationContext);
+
     void recordAttendanceBulkApproval(ActorContext actor, List<Long> attendanceIds,
                                       AuditOperationContext operationContext);
 

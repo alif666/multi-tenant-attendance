@@ -597,6 +597,27 @@
         }
       },
       "response": []
+    },
+    {
+      "name": "Employee Audit History",
+      "request": {
+        "method": "GET",
+        "header": [
+          { "key": "X-Tenant-Id", "value": "{{tenant_id}}", "type": "text" },
+          { "key": "X-Actor-Id", "value": "{{admin_id}}", "type": "text" },
+          { "key": "X-Actor-Role", "value": "ADMIN", "type": "text" }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/v1/audit?entityType=EMPLOYEE&recordId={{created_employee_id}}",
+          "host": ["{{base_url}}"],
+          "path": ["api", "v1", "audit"],
+          "query": [
+            { "key": "entityType", "value": "EMPLOYEE" },
+            { "key": "recordId", "value": "{{created_employee_id}}" }
+          ]
+        }
+      },
+      "response": []
     }
   ],
   "variable": [

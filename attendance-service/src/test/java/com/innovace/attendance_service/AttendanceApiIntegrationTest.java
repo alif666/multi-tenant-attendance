@@ -141,6 +141,46 @@ class AttendanceApiIntegrationTest {
     }
 
     @Test
+    void deactivationAuditRemainsQueryableAndTenantScoped() throws Exception {
+        long employeeId = createEmployee("DEL-" + UUID.randomUUID(), "deactivate-" + UUID.randomUUID() + "@example.test");
+        ResponseEntity<Map<String, Object>> profile = request(HttpMethod.PATCH, "/api/v1/employees/me",
+                1, employeeId, "EMPLOYEE", Map.of("phone", "+8801700000099"));
+        assertEquals(HttpStatus.OK, profile.getStatusCode());
+        jdbc.update("INSERT INTO attendance_records (tenant_id, office_id, employee_id, work_date, status) " +
+                "VALUES (1, 101, ?, '2099-01-04', 'PENDING')", employeeId);
+        assertEquals(HttpStatus.NO_CONTENT, http.exchange("/api/v1/employees/" + employeeId, HttpMethod.DELETE,
+                new HttpEntity<>(headers(1, 1, "ADMIN")), Void.class).getStatusCode());
+        auditOutboxWorker.drain();
+
+        ResponseEntity<Map<String, Object>> history = request(HttpMethod.GET,
+                "/api/v1/audit?entityType=EMPLOYEE&recordId=" + employeeId, 1, 1, "ADMIN", null);
+        assertEquals(HttpStatus.OK, history.getStatusCode());
+        Map<String, Object> body = history.getBody();
+        assertEquals(2, ((Number) body.get("totalElements")).intValue());
+        Map<String, Object> row = (Map<String, Object>) ((List<?>) body.get("items")).get(0);
+        assertEquals("UPDATE", row.get("action"));
+        assertEquals("1", row.get("actorId"));
+        assertEquals("ADMIN", row.get("actorRole"));
+        assertEquals("HTTP_API", row.get("channel"));
+        assertNotNull(row.get("correlationId"));
+        var fields = objectMapper.readTree((String) row.get("changedFields"));
+        assertTrue(fields.path("active").path("old").asBoolean());
+        assertFalse(fields.path("active").path("new").asBoolean());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM attendance_records WHERE tenant_id=1 " +
+                "AND employee_id=? AND work_date='2099-01-04'", Integer.class, employeeId));
+
+        assertEquals(HttpStatus.NO_CONTENT, http.exchange("/api/v1/employees/" + employeeId, HttpMethod.DELETE,
+                new HttpEntity<>(headers(1, 1, "ADMIN")), Void.class).getStatusCode());
+        auditOutboxWorker.drain();
+        assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM audit_outbox WHERE entity_type='EMPLOYEE' " +
+                "AND record_id=? AND status='DELIVERED'", Integer.class, Long.toString(employeeId)));
+        assertEquals(HttpStatus.NOT_FOUND, request(HttpMethod.GET,
+                "/api/v1/audit?entityType=EMPLOYEE&recordId=" + employeeId, 2, 3, "ADMIN", null).getStatusCode());
+        assertEquals(HttpStatus.NOT_FOUND, request(HttpMethod.GET,
+                "/api/v1/audit?entityType=EMPLOYEE&recordId=" + employeeId, 1, 2, "ADMIN", null).getStatusCode());
+    }
+
+    @Test
     void queuedClockInAuditUsesEmployeeActorAndQueueConsumerChannel() throws Exception {
         long employeeId = createEmployee("QAI-" + UUID.randomUUID(), "queue-audit-" + UUID.randomUUID() + "@example.test");
         UUID eventId = UUID.randomUUID();
