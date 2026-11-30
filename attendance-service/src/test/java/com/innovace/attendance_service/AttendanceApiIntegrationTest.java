@@ -141,6 +141,35 @@ class AttendanceApiIntegrationTest {
     }
 
     @Test
+    void queuedClockInAuditUsesEmployeeActorAndQueueConsumerChannel() throws Exception {
+        long employeeId = createEmployee("QAI-" + UUID.randomUUID(), "queue-audit-" + UUID.randomUUID() + "@example.test");
+        UUID eventId = UUID.randomUUID();
+        LocalDate workDate = LocalDate.of(2099, 1, 3);
+        PunchEvent event = new PunchEvent(eventId, 1, employeeId, 101, workDate,
+                com.innovace.attendance_service.attendance.event.PunchType.CLOCK_IN,
+                java.time.Instant.parse("2099-01-03T04:00:00Z"), new BigDecimal("23.810300"),
+                new BigDecimal("90.412500"), new BigDecimal("8.00"));
+
+        consumer.consume(objectMapper.writeValueAsString(event));
+        Long attendanceId = jdbc.queryForObject("SELECT id FROM attendance_records WHERE tenant_id = 1 " +
+                "AND employee_id = ? AND work_date = ?", Long.class, employeeId, workDate);
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM audit_outbox WHERE tenant_id = 1 " +
+                "AND entity_type = 'ATTENDANCE' AND record_id = ? AND correlation_id = ? AND actor_id = ? " +
+                "AND actor_role = 'EMPLOYEE' AND channel = 'QUEUE_CONSUMER' AND status = 'PENDING'",
+                Integer.class, Long.toString(attendanceId), eventId.toString(), Long.toString(employeeId)));
+
+        auditOutboxWorker.drain();
+        Map<String, Object> audit = jdbc.queryForMap("SELECT actor_type, actor_id, actor_role, channel, correlation_id " +
+                "FROM audit_log_entries WHERE tenant_id = 1 AND entity_type = 'ATTENDANCE' AND record_id = ? " +
+                "AND correlation_id = ?", Long.toString(attendanceId), eventId.toString());
+        assertEquals("USER", audit.get("actor_type"));
+        assertEquals(Long.toString(employeeId), audit.get("actor_id"));
+        assertEquals("EMPLOYEE", audit.get("actor_role"));
+        assertEquals("QUEUE_CONSUMER", audit.get("channel"));
+        assertEquals(eventId.toString(), audit.get("correlation_id"));
+    }
+
+    @Test
     void selfPhoneChangesAreAuditedAtomicallyAndOnlyWhenTheNormalizedValueChanges() throws Exception {
         long employeeId = createEmployee("AUD-" + UUID.randomUUID(), "audit-" + UUID.randomUUID() + "@example.test");
         HttpHeaders changeHeaders = headers(1, employeeId, "EMPLOYEE");

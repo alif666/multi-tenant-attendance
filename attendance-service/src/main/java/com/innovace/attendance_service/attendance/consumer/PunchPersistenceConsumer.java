@@ -6,6 +6,7 @@ import com.innovace.attendance_service.attendance.domain.AttendanceEntity;
 import com.innovace.attendance_service.attendance.event.PunchEvent;
 import com.innovace.attendance_service.attendance.event.PunchType;
 import com.innovace.attendance_service.attendance.repository.AttendanceRepository;
+import com.innovace.attendance_service.audit.service.AuditService;
 import com.innovace.attendance_service.employee.domain.EmployeeEntity;
 import com.innovace.attendance_service.employee.domain.OfficeEntity;
 import com.innovace.attendance_service.employee.repository.EmployeeRepository;
@@ -23,13 +24,15 @@ public class PunchPersistenceConsumer {
     private final AttendanceRepository attendance;
     private final EmployeeRepository employees;
     private final OfficeRepository offices;
+    private final AuditService auditService;
 
     public PunchPersistenceConsumer(ObjectMapper objectMapper, AttendanceRepository attendance,
-                                    EmployeeRepository employees, OfficeRepository offices) {
+                                    EmployeeRepository employees, OfficeRepository offices, AuditService auditService) {
         this.objectMapper = objectMapper;
         this.attendance = attendance;
         this.employees = employees;
         this.offices = offices;
+        this.auditService = auditService;
     }
 
     @KafkaListener(topics = KafkaConfiguration.PUNCH_TOPIC, groupId = "attendance-punch-persistence")
@@ -45,6 +48,8 @@ public class PunchPersistenceConsumer {
         AttendanceEntity record = attendance.findByTenantIdAndEmployeeIdAndWorkDate(event.tenantId(), event.employeeId(), event.workDate()).orElse(null);
         if (event.type() == PunchType.CLOCK_IN) {
             if (record != null && record.getClockInAtUtc() != null) return;
+            boolean created = record == null;
+            String oldStatus = created ? null : record.getStatus();
             if (record == null) {
                 record = AttendanceEntity.clockedIn(event.tenantId(), event.officeId(), event.employeeId(), event.workDate(),
                         atUtc, event.latitude(), event.longitude(), event.accuracyMeters());
@@ -52,7 +57,8 @@ public class PunchPersistenceConsumer {
                 record.clockIn(atUtc, event.latitude(), event.longitude(), event.accuracyMeters());
                 record.markPending();
             }
-            attendance.save(record);
+            AttendanceEntity saved = attendance.save(record);
+            auditService.recordQueuedClockIn(event, saved.getId(), created ? "CREATE" : "UPDATE", oldStatus);
             return;
         }
         if (record == null || record.getClockInAtUtc() == null) throw new IllegalStateException("Clock Out arrived before Clock In persistence");

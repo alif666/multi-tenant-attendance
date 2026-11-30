@@ -4,6 +4,7 @@ import com.innovace.attendance_service.audit.repository.AuditOutboxRepository;
 import com.innovace.attendance_service.audit.domain.AuditOutboxEntry;
 import com.innovace.attendance_service.audit.service.AuditService;
 import com.innovace.attendance_service.audit.service.AuditOperationContext;
+import com.innovace.attendance_service.attendance.event.PunchEvent;
 import com.innovace.attendance_service.common.ActorContext;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -73,5 +74,28 @@ public class AuditServiceImpl implements AuditService {
                     ps.setString(7, operationContext.correlationId());
                     ps.setObject(8, occurredAtUtc);
                 });
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void recordQueuedClockIn(PunchEvent event, long attendanceId, String action, String oldStatus) {
+        Map<String, Object> changedFields = new LinkedHashMap<>();
+        changedFields.put("clockInAtUtc", change(null, LocalDateTime.ofInstant(event.occurredAt(), ZoneOffset.UTC)));
+        changedFields.put("clockInLatitude", change(null, event.latitude()));
+        changedFields.put("clockInLongitude", change(null, event.longitude()));
+        changedFields.put("clockInAccuracyMeters", change(null, event.accuracyMeters()));
+        if (!Objects.equals(oldStatus, "PENDING")) changedFields.put("status", change(oldStatus, "PENDING"));
+
+        outboxRepository.save(new AuditOutboxEntry(event.tenantId(), "ATTENDANCE", Long.toString(attendanceId),
+                action, objectMapper.writeValueAsString(changedFields), "USER", Long.toString(event.employeeId()),
+                "EMPLOYEE", "QUEUE_CONSUMER", event.eventId().toString(),
+                LocalDateTime.ofInstant(event.occurredAt(), ZoneOffset.UTC)));
+    }
+
+    private Map<String, Object> change(Object oldValue, Object newValue) {
+        Map<String, Object> values = new LinkedHashMap<>();
+        values.put("old", oldValue);
+        values.put("new", newValue);
+        return values;
     }
 }

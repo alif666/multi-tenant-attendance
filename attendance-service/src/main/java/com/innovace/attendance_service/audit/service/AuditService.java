@@ -1,6 +1,7 @@
 package com.innovace.attendance_service.audit.service;
 
 import com.innovace.attendance_service.common.ActorContext;
+import com.innovace.attendance_service.attendance.event.PunchEvent;
 import java.util.List;
 
 public interface AuditService {
@@ -11,4 +12,6 @@ public interface AuditService {
 
     void recordAttendanceBulkApproval(ActorContext actor, List<Long> attendanceIds,
                                       AuditOperationContext operationContext);
+
+    void recordQueuedClockIn(PunchEvent event, long attendanceId, String action, String oldStatus);
 }

@@ -2,7 +2,7 @@
 
 Implementation of the Engineering Assignment dated 29 Nov: a small multi-tenant attendance service with a cross-path change log and a distributed late-detection scheduler.
 
-> Project status: foundation and Milestone 0 attendance/employee APIs are implemented. Change logging and the distributed scheduler remain.
+> Project status: foundation and Milestone 0 attendance/employee APIs are implemented. Change log coverage is in progress; the distributed scheduler remains.
 
 ## Run locally
 
@@ -55,7 +55,7 @@ From the repository root, run `docker compose down` to stop the services while k
 |---|---|---|
 | Environment and four instances | Done | Docker Compose starts MySQL, Redis, Kafka, four Spring Boot instances, and an Nginx gateway. |
 | Seed data and attendance APIs | Done | Feature-driven employee and attendance APIs use tenant-scoped identity headers; punches persist through Kafka. |
-| Change log coverage and query API | In progress | Employee phone changes and bulk attendance approvals use the transactional MySQL outbox with retryable delivery; other write paths and the query API remain. |
+| Change log coverage and query API | In progress | Employee phone changes, queued Clock In events, and bulk attendance approvals use the transactional MySQL outbox with retryable delivery; other write paths and the query API remain. |
 | Distributed scheduler and recovery | Not started | |
 | Automated tests and reviewer triggers | In progress | Focused API and service tests cover Milestone 0; change-log and scheduler scenarios remain. |
 
@@ -121,7 +121,7 @@ SET status = 'PENDING', attempt_count = 0, next_attempt_at_utc = UTC_TIMESTAMP(6
 WHERE id = <event_id> AND status = 'FAILED';
 ```
 
-The server-generated operation UUID and employee actor, role `EMPLOYEE`, and channel `HTTP_API` are retained in both the outbox and delivered audit row. Sending the already-normalized phone creates no event. Bulk approval keeps its single tenant- and office-scoped SQL update. It locks and reads eligible pending IDs first, then batch-inserts one `ATTENDANCE` audit event per updated row in the same transaction. Every event uses the approving admin, role `ADMIN`, channel `HTTP_API`, status change `PENDING` → `APPROVED`, and one shared server-generated correlation ID. The endpoint returns after the approval and outbox rows commit; audit log rows appear as the worker delivers them. Other legacy write paths and the audit query API remain uncovered.
+The server-generated operation UUID and employee actor, role `EMPLOYEE`, and channel `HTTP_API` are retained in both the outbox and delivered audit row. Sending the already-normalized phone creates no event. A queued Clock In uses the same transactional outbox: the consumer writes attendance and its audit event atomically, records the employee as actor, sets channel `QUEUE_CONSUMER`, and uses the punch event ID as its correlation ID. Duplicate Clock In deliveries do not create additional audit events. Bulk approval keeps its single tenant- and office-scoped SQL update. It locks and reads eligible pending IDs first, then batch-inserts one `ATTENDANCE` audit event per updated row in the same transaction. Every event uses the approving admin, role `ADMIN`, channel `HTTP_API`, status change `PENDING` → `APPROVED`, and one shared server-generated correlation ID. The endpoint returns after the approval and outbox rows commit; audit log rows appear as the worker delivers them. Other legacy write paths and the audit query API remain uncovered.
 
 ## Tests and Postman
 
@@ -133,7 +133,7 @@ cd attendance-service
 .\gradlew.bat test
 ```
 
-The verified test suite covers tenant/role checks, profile field restrictions, employee CRUD, attendance decisions, tenant-scoped bulk SQL, punch consumer persistence, self-service phone outbox behavior, and bulk approval auditing. The bulk-audit integration scenario approves 500 records and verifies 500 delivered audit rows with the same admin actor and correlation ID; a separate scenario verifies approval rollback when outbox insertion fails. Outbox behavior tests also cover retry, replay, and concurrent workers claiming distinct events. The HTTP integration test uses the real MySQL schema and consumer; live Kafka delivery was also exercised through the Compose gateway.
+The verified test suite covers tenant/role checks, profile field restrictions, employee CRUD, attendance decisions, tenant-scoped bulk SQL, punch consumer persistence and Clock In auditing, self-service phone outbox behavior, and bulk approval auditing. The queued Clock In scenario verifies the delivered audit row retains the employee actor, `QUEUE_CONSUMER` channel, and punch event correlation ID. The bulk-audit integration scenario approves 500 records and verifies 500 delivered audit rows with the same admin actor and correlation ID; a separate scenario verifies approval rollback when outbox insertion fails. Outbox behavior tests also cover retry, replay, and concurrent workers claiming distinct events. The HTTP integration test uses the real MySQL schema and consumer; live Kafka delivery was also exercised through the Compose gateway.
 
 The standard Postman collection and environment exports are `postman/Attendance API.postman_collection.json` and `postman/Local.environment.json`. Import both files, then select **Local** as the active environment. The collection includes all 13 API requests, request chaining scripts, and collection defaults; environment-specific values can be edited in Postman without adding credentials to Git. Use the same JSON files with the Postman CLI:
 
@@ -151,7 +151,7 @@ The Gradle test command and expected successful result are documented above.
 
 ## Reviewer scenarios
 
-Use the Postman collection run above to demonstrate the API flows. For Kafka verification, confirm the created employee's Clock In/Out appears in the admin pending list before approving it. For tenant isolation, switch `tenant_id` and `admin_id` to a different seeded tenant and verify the first tenant's employee IDs are returned as not found.
+Use the Postman collection run above to demonstrate the API flows. For Kafka verification, confirm the created employee's Clock In/Out appears in the admin pending list before approving it, and verify the Clock In audit row identifies that employee with channel `QUEUE_CONSUMER`. For tenant isolation, switch `tenant_id` and `admin_id` to a different seeded tenant and verify the first tenant's employee IDs are returned as not found.
 
 ## Design decisions and trade-offs
 

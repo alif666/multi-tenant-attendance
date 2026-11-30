@@ -36,6 +36,13 @@ public class AuditOutboxEntry {
     public AuditOutboxEntry(long tenantId, String entityType, String recordId, String action,
             String changedFields, String actorType, String actorId, String actorRole,
             String channel, String correlationId) {
+        this(tenantId, entityType, recordId, action, changedFields, actorType, actorId, actorRole,
+                channel, correlationId, LocalDateTime.now(ZoneOffset.UTC));
+    }
+
+    public AuditOutboxEntry(long tenantId, String entityType, String recordId, String action,
+            String changedFields, String actorType, String actorId, String actorRole,
+            String channel, String correlationId, LocalDateTime occurredAtUtc) {
         this.tenantId = tenantId;
         this.entityType = entityType;
         this.recordId = recordId;
@@ -44,12 +51,12 @@ public class AuditOutboxEntry {
         this.actorType = actorType;
         this.actorId = actorId;
         this.actorRole = actorRole;
-        this.occurredAtUtc = LocalDateTime.now(ZoneOffset.UTC);
+        this.occurredAtUtc = occurredAtUtc;
         this.channel = channel;
         this.correlationId = correlationId;
         this.status = "PENDING";
         this.attemptCount = 0;
-        this.nextAttemptAtUtc = this.occurredAtUtc;
+        this.nextAttemptAtUtc = LocalDateTime.now(ZoneOffset.UTC);
     }
 
     public Long getId() { return id; }
