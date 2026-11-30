@@ -1,0 +1,1 @@
+DROP TRIGGER IF EXISTS trg_employees_audit_self_phone_update;

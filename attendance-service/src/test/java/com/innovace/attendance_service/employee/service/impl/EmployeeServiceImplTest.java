@@ -8,6 +8,7 @@ import static org.mockito.Mockito.when;
 import com.innovace.attendance_service.common.ActorContext;
 import com.innovace.attendance_service.common.ActorRole;
 import com.innovace.attendance_service.common.ApiException;
+import com.innovace.attendance_service.audit.service.AuditService;
 import com.innovace.attendance_service.employee.repository.EmployeeRepository;
 import com.innovace.attendance_service.employee.repository.OfficeAdminRepository;
 import com.innovace.attendance_service.employee.repository.OfficeRepository;
@@ -26,6 +27,7 @@ class EmployeeServiceImplTest {
     @Mock EmployeeRepository employees;
     @Mock OfficeRepository offices;
     @Mock OfficeAdminRepository officeAdmins;
+    @Mock AuditService auditService;
     @InjectMocks EmployeeServiceImpl employeeService;
 
     @Test

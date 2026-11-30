@@ -3,6 +3,8 @@ package com.innovace.attendance_service.employee.service.impl;
 import com.innovace.attendance_service.common.ActorContext;
 import com.innovace.attendance_service.common.ActorRole;
 import com.innovace.attendance_service.common.ApiException;
+import com.innovace.attendance_service.audit.service.AuditService;
+import com.innovace.attendance_service.audit.service.AuditOperationContext;
 import com.innovace.attendance_service.employee.domain.EmployeeEntity;
 import com.innovace.attendance_service.employee.dto.EmployeeCreateRequest;
 import com.innovace.attendance_service.employee.dto.EmployeeResponse;
@@ -14,6 +16,7 @@ import com.innovace.attendance_service.employee.repository.OfficeRepository;
 import com.innovace.attendance_service.employee.service.EmployeeService;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -24,11 +27,14 @@ public class EmployeeServiceImpl implements EmployeeService {
     private final EmployeeRepository employeeRepository;
     private final OfficeRepository officeRepository;
     private final OfficeAdminRepository officeAdminRepository;
+    private final AuditService auditService;
 
-    public EmployeeServiceImpl(EmployeeRepository employeeRepository, OfficeRepository officeRepository, OfficeAdminRepository officeAdminRepository) {
+    public EmployeeServiceImpl(EmployeeRepository employeeRepository, OfficeRepository officeRepository,
+                               OfficeAdminRepository officeAdminRepository, AuditService auditService) {
         this.employeeRepository = employeeRepository;
         this.officeRepository = officeRepository;
         this.officeAdminRepository = officeAdminRepository;
+        this.auditService = auditService;
     }
 
     @Override
@@ -47,10 +53,16 @@ public class EmployeeServiceImpl implements EmployeeService {
             throw new ApiException(HttpStatus.BAD_REQUEST, "At least one permitted profile field is required");
         }
         EmployeeEntity employee = findEmployee(actor.tenantId(), actor.actorId());
+        String oldPhone = employee.getPhone();
         if (request.getFirstName() != null) employee.setFirstName(requireNonBlank(request.getFirstName(), "firstName"));
         if (request.getLastName() != null) employee.setLastName(requireNonBlank(request.getLastName(), "lastName"));
         if (request.getPhone() != null) employee.setPhone(request.getPhone().isBlank() ? null : request.getPhone().trim());
-        return response(employeeRepository.save(employee));
+        EmployeeEntity saved = employeeRepository.save(employee);
+        if (!Objects.equals(oldPhone, saved.getPhone())) {
+            AuditOperationContext operationContext = auditService.createOperationContext();
+            auditService.recordEmployeePhoneChange(actor, saved.getId(), oldPhone, saved.getPhone(), operationContext);
+        }
+        return response(saved);
     }
 
     @Override

@@ -9,6 +9,10 @@ import com.innovace.attendance_service.attendance.domain.AttendanceEntity;
 import com.innovace.attendance_service.attendance.consumer.PunchPersistenceConsumer;
 import com.innovace.attendance_service.attendance.event.PunchEvent;
 import com.innovace.attendance_service.attendance.repository.AttendanceRepository;
+import com.innovace.attendance_service.audit.service.impl.AuditOutboxWorker;
+import com.innovace.attendance_service.audit.service.AuditOutboxDeliveryService;
+import com.innovace.attendance_service.audit.domain.AuditOutboxEntry;
+import com.innovace.attendance_service.audit.repository.AuditOutboxRepository;
 import com.innovace.attendance_service.employee.domain.EmployeeEntity;
 import com.innovace.attendance_service.employee.repository.EmployeeRepository;
 import tools.jackson.databind.ObjectMapper;
@@ -19,6 +23,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.verify;
@@ -41,7 +47,8 @@ import org.springframework.test.context.ActiveProfiles;
 import com.innovace.attendance_service.attendance.service.PunchPublisher;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "spring.kafka.listener.auto-startup=false")
+        properties = {"spring.kafka.listener.auto-startup=false", "attendance.audit-outbox.poll-interval-ms=3600000",
+                "attendance.audit-outbox.initial-delay-ms=3600000"})
 @ActiveProfiles("integration")
 @AutoConfigureTestRestTemplate
 class AttendanceApiIntegrationTest {
@@ -51,6 +58,9 @@ class AttendanceApiIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired PunchPersistenceConsumer consumer;
     @Autowired ObjectMapper objectMapper;
+    @Autowired AuditOutboxWorker auditOutboxWorker;
+    @Autowired AuditOutboxDeliveryService auditOutboxDeliveryService;
+    @Autowired AuditOutboxRepository auditOutboxRepository;
     @MockitoBean PunchPublisher punchPublisher;
     private final List<Long> createdEmployeeIds = new ArrayList<>();
 
@@ -128,6 +138,120 @@ class AttendanceApiIntegrationTest {
         assertEquals(HttpStatus.NO_CONTENT, deleted.getStatusCode());
         assertFalse(employees.findByTenantIdAndId(1, employeeId).orElseThrow().isActive(),
                 "Delete preserves FK-linked attendance history by deactivating the employee");
+    }
+
+    @Test
+    void selfPhoneChangesAreAuditedAtomicallyAndOnlyWhenTheNormalizedValueChanges() throws Exception {
+        long employeeId = createEmployee("AUD-" + UUID.randomUUID(), "audit-" + UUID.randomUUID() + "@example.test");
+        HttpHeaders changeHeaders = headers(1, employeeId, "EMPLOYEE");
+        ResponseEntity<Map<String, Object>> changed = http.exchange("/api/v1/employees/me", HttpMethod.PATCH,
+                new HttpEntity<>(Map.of("phone", "  +8801700000044  "), changeHeaders),
+                new ParameterizedTypeReference<>() {});
+        assertEquals(HttpStatus.OK, changed.getStatusCode());
+        assertEquals("+8801700000044", changed.getBody().get("phone"));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM audit_outbox WHERE tenant_id = 1 " +
+                "AND entity_type = 'EMPLOYEE' AND record_id = ? AND status = 'PENDING'", Integer.class, Long.toString(employeeId)));
+        auditOutboxWorker.drain();
+
+        // Repeating the normalized value must not add a duplicate phone-change entry.
+        ResponseEntity<Map<String, Object>> unchanged = request(HttpMethod.PATCH, "/api/v1/employees/me",
+                1, employeeId, "EMPLOYEE", Map.of("phone", "+8801700000044"));
+        assertEquals(HttpStatus.OK, unchanged.getStatusCode());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM audit_log_entries WHERE tenant_id = 1 " +
+                "AND entity_type = 'EMPLOYEE' AND record_id = ? AND action = 'UPDATE'", Integer.class, Long.toString(employeeId)));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM audit_outbox WHERE tenant_id = 1 " +
+                "AND entity_type = 'EMPLOYEE' AND record_id = ? AND status = 'DELIVERED'", Integer.class, Long.toString(employeeId)));
+        auditOutboxWorker.drain();
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM audit_log_entries WHERE tenant_id = 1 " +
+                "AND entity_type = 'EMPLOYEE' AND record_id = ?", Integer.class, Long.toString(employeeId)));
+
+        Map<String, Object> audit = jdbc.queryForMap("SELECT tenant_id, changed_fields, actor_type, actor_id, " +
+                "actor_role, channel, correlation_id FROM audit_log_entries WHERE tenant_id = 1 " +
+                "AND entity_type = 'EMPLOYEE' AND record_id = ?", Long.toString(employeeId));
+        assertEquals(1L, ((Number) audit.get("tenant_id")).longValue());
+        assertEquals("USER", audit.get("actor_type"));
+        assertEquals(Long.toString(employeeId), audit.get("actor_id"));
+        assertEquals("EMPLOYEE", audit.get("actor_role"));
+        assertEquals("HTTP_API", audit.get("channel"));
+        assertNotNull(audit.get("correlation_id"));
+        assertEquals(audit.get("correlation_id"), UUID.fromString((String) audit.get("correlation_id")).toString());
+        var fields = objectMapper.readTree((String) audit.get("changed_fields"));
+        assertEquals("+8801700000000", fields.path("phone").path("old").asText());
+        assertEquals("+8801700000044", fields.path("phone").path("new").asText());
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM audit_log_entries WHERE tenant_id = 2 " +
+                "AND entity_type = 'EMPLOYEE' AND record_id = ?", Integer.class, Long.toString(employeeId)));
+
+        jdbc.execute("CREATE TRIGGER trg_test_reject_employee_outbox BEFORE INSERT ON audit_outbox " +
+                "FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'forced audit failure'");
+        try {
+            ResponseEntity<Map<String, Object>> failed = request(HttpMethod.PATCH, "/api/v1/employees/me",
+                    1, employeeId, "EMPLOYEE", Map.of("phone", "+8801700000099"));
+            assertTrue(failed.getStatusCode().is5xxServerError());
+            assertEquals("+8801700000044", employees.findByTenantIdAndId(1, employeeId).orElseThrow().getPhone(),
+                    "Audit insert failure must roll back the profile update");
+        } finally {
+            jdbc.execute("DROP TRIGGER trg_test_reject_employee_outbox");
+        }
+
+        ResponseEntity<Map<String, Object>> queued = request(HttpMethod.PATCH, "/api/v1/employees/me",
+                1, employeeId, "EMPLOYEE", Map.of("phone", "+8801700000055"));
+        assertEquals(HttpStatus.OK, queued.getStatusCode());
+        jdbc.execute("CREATE TRIGGER trg_test_reject_audit_delivery BEFORE INSERT ON audit_log_entries " +
+                "FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'forced delivery failure'");
+        try {
+            auditOutboxWorker.drain();
+            Map<String, Object> retry = jdbc.queryForMap("SELECT status, attempt_count, last_error FROM audit_outbox " +
+                    "WHERE tenant_id = 1 AND entity_type = 'EMPLOYEE' AND record_id = ? ORDER BY id DESC LIMIT 1",
+                    Long.toString(employeeId));
+            assertEquals("PENDING", retry.get("status"));
+            assertEquals(1, ((Number) retry.get("attempt_count")).intValue());
+            assertTrue(((String) retry.get("last_error")).contains("forced delivery failure"));
+            assertEquals("+8801700000055", employees.findByTenantIdAndId(1, employeeId).orElseThrow().getPhone(),
+                    "A delivery failure must not undo the already durable profile update");
+        } finally {
+            jdbc.execute("DROP TRIGGER trg_test_reject_audit_delivery");
+        }
+        Long failedOutboxId = jdbc.queryForObject("SELECT id FROM audit_outbox WHERE tenant_id = 1 " +
+                "AND entity_type = 'EMPLOYEE' AND record_id = ? ORDER BY id DESC LIMIT 1", Long.class,
+                Long.toString(employeeId));
+        for (int attempt = 0; attempt < 4; attempt++) {
+            auditOutboxDeliveryService.recordFailure(failedOutboxId, "forced repeated delivery failure");
+        }
+        assertEquals("FAILED", jdbc.queryForObject("SELECT status FROM audit_outbox WHERE id = ?", String.class, failedOutboxId));
+        auditOutboxDeliveryService.replayFailed(failedOutboxId);
+        auditOutboxWorker.drain();
+        assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM audit_log_entries WHERE tenant_id = 1 " +
+                "AND entity_type = 'EMPLOYEE' AND record_id = ?", Integer.class, Long.toString(employeeId)));
+    }
+
+    @Test
+    void concurrentWorkersClaimDifferentOutboxEvents() throws Exception {
+        jdbc.update("DELETE FROM audit_outbox WHERE record_id LIKE 'parallel-%'");
+        jdbc.update("DELETE FROM audit_log_entries WHERE record_id LIKE 'parallel-%'");
+        auditOutboxWorker.drain();
+        String suffix = UUID.randomUUID().toString();
+        auditOutboxRepository.save(new AuditOutboxEntry(1, "EMPLOYEE", "parallel-a-" + suffix, "UPDATE",
+                "{\"phone\":{\"old\":null,\"new\":\"a\"}}", "USER", "1", "EMPLOYEE", "HTTP_API", suffix));
+        auditOutboxRepository.save(new AuditOutboxEntry(1, "EMPLOYEE", "parallel-b-" + suffix, "UPDATE",
+                "{\"phone\":{\"old\":null,\"new\":\"b\"}}", "USER", "1", "EMPLOYEE", "HTTP_API", suffix));
+        assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM audit_outbox WHERE correlation_id = ? " +
+                "AND status = 'PENDING' AND next_attempt_at_utc <= UTC_TIMESTAMP(6)", Integer.class, suffix));
+        jdbc.execute("CREATE TRIGGER trg_test_pause_audit_delivery BEFORE INSERT ON audit_log_entries " +
+                "FOR EACH ROW BEGIN DO SLEEP(1); END");
+        var pool = Executors.newFixedThreadPool(2);
+        var start = new CountDownLatch(1);
+        try {
+            var first = pool.submit(() -> { start.await(); return auditOutboxDeliveryService.deliverNext(); });
+            var second = pool.submit(() -> { start.await(); return auditOutboxDeliveryService.deliverNext(); });
+            start.countDown();
+            assertTrue(first.get());
+            assertTrue(second.get());
+        } finally {
+            pool.shutdownNow();
+            jdbc.execute("DROP TRIGGER trg_test_pause_audit_delivery");
+        }
+        assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM audit_log_entries WHERE correlation_id = ?", Integer.class, suffix));
+        assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM audit_outbox WHERE correlation_id = ? AND status = 'DELIVERED'", Integer.class, suffix));
     }
 
     @AfterEach

@@ -10,3 +10,4 @@
 /.env
 
 /.gradle/
+/.gradle-user-home/

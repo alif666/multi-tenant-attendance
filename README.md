@@ -55,7 +55,7 @@ From the repository root, run `docker compose down` to stop the services while k
 |---|---|---|
 | Environment and four instances | Done | Docker Compose starts MySQL, Redis, Kafka, four Spring Boot instances, and an Nginx gateway. |
 | Seed data and attendance APIs | Done | Feature-driven employee and attendance APIs use tenant-scoped identity headers; punches persist through Kafka. |
-| Change log coverage and query API | Not started | |
+| Change log coverage and query API | In progress | Employee self-service phone changes use a transactional MySQL outbox with retryable delivery; other write paths and the query API remain. |
 | Distributed scheduler and recovery | Not started | |
 | Automated tests and reviewer triggers | In progress | Focused API and service tests cover Milestone 0; change-log and scheduler scenarios remain. |
 
@@ -113,6 +113,16 @@ All API routes use the simulated identity headers `X-Tenant-Id`, `X-Actor-Id`, a
 
 Code is organized by feature. Each feature keeps its service interface in `service`, its `<Feature>ServiceImpl` in `service/impl`, and separate request/response DTOs. Punch events are keyed by employee and office-local work date so Clock In/Out order is preserved; the Kafka consumer idempotently persists them to the UTC attendance schema.
 
+`PATCH /api/v1/employees/me` does not accept a client correlation ID. The audit layer creates a server-generated UUID operation context and saves a normalized phone-change event to `audit_outbox` in the same transaction as the employee repository save. If either write fails, the request transaction rolls back. Each service instance polls the outbox and claims due events using MySQL row locks with `SKIP LOCKED`; audit insertion and marking the event delivered are one transaction. Thus the response waits for the durable employee-plus-outbox write, while the audit query table may lag briefly. Failed deliveries retry with exponential backoff for at most five attempts; exhausted rows stay visible as `FAILED`. The service exposes a failed-event replay operation. For local operator recovery, inspect `audit_outbox` and reset a selected failed row with:
+
+```sql
+UPDATE audit_outbox
+SET status = 'PENDING', attempt_count = 0, next_attempt_at_utc = UTC_TIMESTAMP(6), last_error = NULL
+WHERE id = <event_id> AND status = 'FAILED';
+```
+
+The server-generated operation UUID and employee actor, role `EMPLOYEE`, and channel `HTTP_API` are retained in both the outbox and delivered audit row. Sending the already-normalized phone creates no event. This is the first change-log slice; other employee fields and legacy write paths are not yet covered.
+
 ## Tests and Postman
 
 Start the Compose dependencies before running the backend tests:
@@ -123,7 +133,7 @@ cd attendance-service
 .\gradlew.bat test
 ```
 
-The verified test suite covers tenant/role checks, profile field restrictions, employee CRUD, attendance decisions, tenant-scoped bulk SQL, and punch consumer persistence. The HTTP integration test uses the real MySQL schema and consumer; live Kafka delivery was also exercised through the Compose gateway.
+The verified test suite covers tenant/role checks, profile field restrictions, employee CRUD, attendance decisions, tenant-scoped bulk SQL, punch consumer persistence, and the self-service phone outbox behavior (old/new values, same-value suppression, atomic enqueue, delivery, retry, replay, rollback on outbox failure, and two concurrent workers claiming distinct events). The HTTP integration test uses the real MySQL schema and consumer; live Kafka delivery was also exercised through the Compose gateway.
 
 The standard Postman collection and environment exports are `postman/Attendance API.postman_collection.json` and `postman/Local.environment.json`. Import both files, then select **Local** as the active environment. The collection includes all 13 API requests, request chaining scripts, and collection defaults; environment-specific values can be edited in Postman without adding credentials to Git. Use the same JSON files with the Postman CLI:
 
@@ -145,7 +155,7 @@ Use the Postman collection run above to demonstrate the API flows. For Kafka ver
 
 ## Design decisions and trade-offs
 
-Document the change-log capture/delivery design and its latency versus durability trade-off; tenant isolation; scheduler work ownership, failover, retries, and idempotency; timezone and DST handling; and why these choices fit a legacy multi-tenant system.
+The phone-change path uses a transactional outbox rather than inserting the audit row synchronously in the request. This makes the audit log eventually consistent by a short polling interval, but keeps delivery failures out of the request after a durable outbox write. The employee update and outbox insertion still fail together if MySQL cannot commit either. Each delivery atomically inserts the immutable audit row and marks the outbox event delivered; `SKIP LOCKED` lets four instances claim different events. Retries use 15, 30, 60, and 120 second delays and stop after five failed attempts. Failed rows remain inspectable and can be replayed. The outbox is not a substitute for a future tenant-scoped audit query API or capture on other legacy write paths.
 
 ## Assumptions
 
