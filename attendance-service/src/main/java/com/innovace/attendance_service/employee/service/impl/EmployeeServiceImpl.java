@@ -1,0 +1,151 @@
+package com.innovace.attendance_service.employee.service.impl;
+
+import com.innovace.attendance_service.common.ActorContext;
+import com.innovace.attendance_service.common.ActorRole;
+import com.innovace.attendance_service.common.ApiException;
+import com.innovace.attendance_service.employee.domain.EmployeeEntity;
+import com.innovace.attendance_service.employee.dto.EmployeeCreateRequest;
+import com.innovace.attendance_service.employee.dto.EmployeeResponse;
+import com.innovace.attendance_service.employee.dto.EmployeeUpdateRequest;
+import com.innovace.attendance_service.employee.dto.SelfProfileUpdateRequest;
+import com.innovace.attendance_service.employee.repository.EmployeeRepository;
+import com.innovace.attendance_service.employee.repository.OfficeAdminRepository;
+import com.innovace.attendance_service.employee.repository.OfficeRepository;
+import com.innovace.attendance_service.employee.service.EmployeeService;
+import java.util.List;
+import java.util.Locale;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+@Transactional
+public class EmployeeServiceImpl implements EmployeeService {
+    private final EmployeeRepository employees;
+    private final OfficeRepository offices;
+    private final OfficeAdminRepository officeAdmins;
+
+    public EmployeeServiceImpl(EmployeeRepository employees, OfficeRepository offices, OfficeAdminRepository officeAdmins) {
+        this.employees = employees;
+        this.offices = offices;
+        this.officeAdmins = officeAdmins;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public EmployeeResponse getSelf(ActorContext actor) {
+        return response(findEmployee(actor.tenantId(), actor.actorId()));
+    }
+
+    @Override
+    public EmployeeResponse updateSelf(ActorContext actor, SelfProfileUpdateRequest request) {
+        requireEmployee(actor);
+        if (!request.getUnsupportedFields().isEmpty()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Self-service fields are limited to firstName, lastName, and phone");
+        }
+        if (request.getFirstName() == null && request.getLastName() == null && request.getPhone() == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "At least one permitted profile field is required");
+        }
+        EmployeeEntity employee = findEmployee(actor.tenantId(), actor.actorId());
+        if (request.getFirstName() != null) employee.setFirstName(requireNonBlank(request.getFirstName(), "firstName"));
+        if (request.getLastName() != null) employee.setLastName(requireNonBlank(request.getLastName(), "lastName"));
+        if (request.getPhone() != null) employee.setPhone(request.getPhone().isBlank() ? null : request.getPhone().trim());
+        return response(employees.save(employee));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<EmployeeResponse> list(ActorContext actor) {
+        requireAdmin(actor);
+        List<Long> officeIds = officeAdmins.findOfficeIds(actor.tenantId(), actor.actorId());
+        if (officeIds.isEmpty()) return List.of();
+        return employees.findAllByTenantIdAndOfficeIdInOrderById(actor.tenantId(), officeIds).stream().map(this::response).toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public EmployeeResponse get(ActorContext actor, long employeeId) {
+        requireAdmin(actor);
+        EmployeeEntity employee = findEmployee(actor.tenantId(), employeeId);
+        requireAdminOffice(actor, employee.getOfficeId());
+        return response(employee);
+    }
+
+    @Override
+    public EmployeeResponse create(ActorContext actor, EmployeeCreateRequest request) {
+        requireAdmin(actor);
+        requireAdminOffice(actor, request.officeId());
+        ensureUnique(actor.tenantId(), request.employeeNumber(), request.email(), null);
+        EmployeeEntity employee = new EmployeeEntity(actor.tenantId(), request.officeId(),
+                request.employeeNumber().trim(), requireNonBlank(request.firstName(), "firstName"),
+                requireNonBlank(request.lastName(), "lastName"), normalizeEmail(request.email()),
+                request.phone() == null || request.phone().isBlank() ? null : request.phone().trim(),
+                request.active() == null || request.active());
+        return response(employees.save(employee));
+    }
+
+    @Override
+    public EmployeeResponse update(ActorContext actor, long employeeId, EmployeeUpdateRequest request) {
+        requireAdmin(actor);
+        requireAdminOffice(actor, request.officeId());
+        EmployeeEntity employee = findEmployee(actor.tenantId(), employeeId);
+        requireAdminOffice(actor, employee.getOfficeId());
+        ensureUnique(actor.tenantId(), request.employeeNumber(), request.email(), employeeId);
+        employee.setOfficeId(request.officeId());
+        employee.setEmployeeNumber(request.employeeNumber().trim());
+        employee.setFirstName(requireNonBlank(request.firstName(), "firstName"));
+        employee.setLastName(requireNonBlank(request.lastName(), "lastName"));
+        employee.setEmail(normalizeEmail(request.email()));
+        employee.setPhone(request.phone() == null || request.phone().isBlank() ? null : request.phone().trim());
+        employee.setActive(request.active());
+        return response(employees.save(employee));
+    }
+
+    @Override
+    public void delete(ActorContext actor, long employeeId) {
+        requireAdmin(actor);
+        EmployeeEntity employee = findEmployee(actor.tenantId(), employeeId);
+        requireAdminOffice(actor, employee.getOfficeId());
+        // Attendance history has restrictive foreign keys; deactivation is the safe product delete.
+        employee.setActive(false);
+        employees.save(employee);
+    }
+
+    private EmployeeEntity findEmployee(long tenantId, long employeeId) {
+        return employees.findByTenantIdAndId(tenantId, employeeId)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Employee not found"));
+    }
+
+    private void requireAdminOffice(ActorContext actor, long officeId) {
+        if (offices.findByTenantIdAndId(actor.tenantId(), officeId).isEmpty()) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "Office not found in tenant");
+        }
+        if (!officeAdmins.existsByTenantIdAndOfficeIdAndEmployeeId(actor.tenantId(), officeId, actor.actorId())) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "Admin is not assigned to this office");
+        }
+    }
+
+    private void ensureUnique(long tenantId, String number, String email, Long currentId) {
+        boolean numberUsed = employees.existsByTenantIdAndEmployeeNumber(tenantId, number.trim())
+                && (currentId == null || !employees.findByTenantIdAndId(tenantId, currentId).orElseThrow().getEmployeeNumber().equalsIgnoreCase(number.trim()));
+        boolean emailUsed = employees.existsByTenantIdAndEmail(tenantId, normalizeEmail(email))
+                && (currentId == null || !employees.findByTenantIdAndId(tenantId, currentId).orElseThrow().getEmail().equalsIgnoreCase(normalizeEmail(email)));
+        if (numberUsed || emailUsed) throw new ApiException(HttpStatus.CONFLICT, "Employee number or email is already in use in this tenant");
+    }
+
+    private void requireAdmin(ActorContext actor) {
+        if (actor.role() != ActorRole.ADMIN) throw new ApiException(HttpStatus.FORBIDDEN, "Admin role required");
+    }
+
+    private void requireEmployee(ActorContext actor) {
+        if (actor.role() != ActorRole.EMPLOYEE) throw new ApiException(HttpStatus.FORBIDDEN, "Employee role required");
+    }
+
+    private String requireNonBlank(String value, String field) {
+        if (value == null || value.isBlank()) throw new ApiException(HttpStatus.BAD_REQUEST, field + " must not be blank");
+        return value.trim();
+    }
+
+    private String normalizeEmail(String email) { return email.trim().toLowerCase(Locale.ROOT); }
+    private EmployeeResponse response(EmployeeEntity employee) { return EmployeeResponse.from(employee); }
+}

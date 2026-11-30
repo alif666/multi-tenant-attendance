@@ -16,7 +16,7 @@ Implementation of the Engineering Assignment dated 29 Nov: a small multi-tenant 
 | Area | Status | Notes |
 |---|---|---|
 | Environment and four instances | Done | Docker Compose starts MySQL, Redis, Kafka, four Spring Boot instances, and an Nginx gateway. |
-| Seed data and attendance APIs | In progress | Flyway creates the tenant-safe schema and seeds the foundation dataset; APIs are not started. |
+| Seed data and attendance APIs | Done | Feature-driven employee and attendance APIs use tenant-scoped identity headers; punches persist through Kafka. |
 | Change log coverage and query API | Not started | |
 | Distributed scheduler and recovery | Not started | |
 | Automated tests and reviewer triggers | Not started | |
@@ -52,13 +52,56 @@ docker compose down
 
 The seed currently creates three tenants, five offices in five timezones, Monday-to-Friday schedules, 1,000 employees, one admin employee per office, and attendance rows with sample coordinates for the configured office workdays in the last seven calendar days. Seed timestamps are UTC fixture values; office-local time conversion belongs in the attendance API and scheduler logic.
 
+## Milestone 0 API
+
+All API routes use the simulated identity headers `X-Tenant-Id`, `X-Actor-Id`, and `X-Actor-Role` (`EMPLOYEE` or `ADMIN`). The actor must exist in the specified tenant. `ADMIN` additionally requires an office-admin assignment, and admin operations are limited to assigned offices. This is an assignment-only simulation, not production authentication.
+
+| Method and route | Access | Behavior |
+|---|---|---|
+| `GET /api/v1/employees` | Admin | List employees in the admin's assigned offices. |
+| `GET /api/v1/employees/{employeeId}` | Admin | Read an employee in the same tenant and an assigned office. |
+| `POST /api/v1/employees` | Admin | Create an employee in an assigned office. |
+| `PUT /api/v1/employees/{employeeId}` | Admin | Update employee details in an assigned office. |
+| `DELETE /api/v1/employees/{employeeId}` | Admin | Deactivate the employee (`active=false`) while retaining FK-linked attendance history. |
+| `GET /api/v1/employees/me` | Employee | Read the current employee profile. |
+| `PATCH /api/v1/employees/me` | Employee | Edit only `firstName`, `lastName`, and `phone`; other fields are rejected. |
+| `POST /api/v1/attendance/clock-in` | Employee | Queue a Clock In with server UTC time and location; returns `202` with `QUEUED`. |
+| `POST /api/v1/attendance/clock-out` | Employee | Queue a Clock Out with server UTC time and location; returns `202` with `QUEUED`. |
+| `GET /api/v1/attendance/pending` | Admin | List pending entries for assigned offices. |
+| `PATCH /api/v1/attendance/{attendanceId}/decision` | Admin | Approve or reject one pending entry with `{"decision":"APPROVED"}` or `{"decision":"REJECTED"}`. |
+| `POST /api/v1/attendance/bulk-approve` | Admin | Approve selected pending entries using one tenant- and office-scoped SQL update; returns the updated count. |
+
+Code is organized by feature. Each feature keeps its service interface in `service`, its `<Feature>ServiceImpl` in `service/impl`, and separate request/response DTOs. Punch events are keyed by employee and office-local work date so Clock In/Out order is preserved; the Kafka consumer idempotently persists them to the UTC attendance schema.
+
+## Tests and Postman
+
+Start the Compose dependencies before running the backend tests:
+
+```sh
+docker compose up --build -d
+cd attendance-service
+.\gradlew.bat test
+```
+
+The verified test suite covers tenant/role checks, profile field restrictions, employee CRUD, attendance decisions, tenant-scoped bulk SQL, and punch consumer persistence. The HTTP integration test uses the real MySQL schema and consumer; live Kafka delivery was also exercised through the Compose gateway.
+
+The Git-native Postman v3 collection and local environment are in `postman/collections/Attendance API` and `postman/environments/Local.environment.yaml`. Import the collection and select the Local environment in Postman, or run it with the CLI:
+
+```sh
+postman collection lint "postman/collections/Attendance API"
+postman environment lint postman/environments/Local.environment.yaml
+postman collection run "postman/collections/Attendance API" --environment postman/environments/Local.environment.yaml --no-report-events --bail
+```
+
+The verified run executes 13 requests with zero failures: health, employee CRUD and self-service, Clock In/Out, pending listing, a single decision, bulk approval, and deactivation. The collection creates a unique test employee and removes it from active service at the end. It uses seeded tenant 1 admin employee 1 and office 101 by default; change its variables to test another tenant. Never add real credentials to the collection or environment.
+
 ## Tests
 
-Exact test commands and expected results will be added here after implementation.
+The Gradle test command and expected successful result are documented above.
 
 ## Reviewer scenarios
 
-Document exact commands or API calls for each required acceptance check, including expected output, once implemented.
+Use the Postman collection run above to demonstrate the API flows. For Kafka verification, confirm the created employee's Clock In/Out appears in the admin pending list before approving it. For tenant isolation, switch `tenant_id` and `admin_id` to a different seeded tenant and verify the first tenant's employee IDs are returned as not found.
 
 ## Design decisions and trade-offs
 
@@ -76,4 +119,4 @@ Document how data growth and retention, database and queue load, and tenant isol
 
 ## Next steps
 
-Implement tenant-scoped attendance and employee APIs, then add change logging and the distributed late-detection scheduler. Follow-up work beyond the assignment baseline may include a scheduling UI, tamper-evident audit records, sensitive-field masking, metrics, or load testing.
+Implement the complete change log across the now-established legacy write paths, then add the distributed late-detection scheduler. Follow-up work beyond the assignment baseline may include a scheduling UI, tamper-evident audit records, sensitive-field masking, metrics, or load testing.

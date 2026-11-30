@@ -1,0 +1,11 @@
+$kind: http-request
+method: DELETE
+url: '{{base_url}}/api/v1/employees/{{created_employee_id}}'
+order: 13000
+headers:
+  - key: X-Tenant-Id
+    value: '{{tenant_id}}'
+  - key: X-Actor-Id
+    value: '{{admin_id}}'
+  - key: X-Actor-Role
+    value: ADMIN
