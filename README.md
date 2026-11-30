@@ -38,6 +38,8 @@ This starts MySQL 8.4, Redis 7.4, single-node Kafka 3.9, four backend instances,
 
 For an IDE database connection, use MySQL at `localhost:3306`, database `attendance`, user `root`, and the password configured as `MYSQL_ROOT_PASSWORD` in the ignored root `.env` file.
 
+To run the backend from an IDE, start only its dependencies with `docker compose up -d mysql redis kafka`, then set `SPRING_KAFKA_BOOTSTRAP_SERVERS=localhost:9092` in the IDE run configuration. Kafka exposes a loopback-only host listener for the IDE and keeps `kafka:9092` for backend containers. Port `8080` must be free for the IDE app; the full Compose stack's gateway uses it.
+
 Inspect the running services with:
 
 ```sh
@@ -85,12 +87,12 @@ cd attendance-service
 
 The verified test suite covers tenant/role checks, profile field restrictions, employee CRUD, attendance decisions, tenant-scoped bulk SQL, and punch consumer persistence. The HTTP integration test uses the real MySQL schema and consumer; live Kafka delivery was also exercised through the Compose gateway.
 
-The Git-native Postman v3 collection and local environment are in `postman/collections/Attendance API` and `postman/environments/Local.environment.yaml`. Import the collection and select the Local environment in Postman, or run it with the CLI:
+The standard Postman collection and environment exports are `postman/Attendance API.postman_collection.json` and `postman/Local.environment.json`. Import both files, then select **Local** as the active environment. The collection includes all 13 API requests, request chaining scripts, and collection defaults; environment-specific values can be edited in Postman without adding credentials to Git. Use the same JSON files with the Postman CLI:
 
 ```sh
-postman collection lint "postman/collections/Attendance API"
-postman environment lint postman/environments/Local.environment.yaml
-postman collection run "postman/collections/Attendance API" --environment postman/environments/Local.environment.yaml --no-report-events --bail
+postman collection lint "postman/Attendance API.postman_collection.json"
+postman environment lint postman/Local.environment.json
+postman collection run "postman/Attendance API.postman_collection.json" --environment postman/Local.environment.json --no-report-events --bail
 ```
 
 The verified run executes 13 requests with zero failures: health, employee CRUD and self-service, Clock In/Out, pending listing, a single decision, bulk approval, and deactivation. The collection creates a unique test employee and removes it from active service at the end. It uses seeded tenant 1 admin employee 1 and office 101 by default; change its variables to test another tenant. Never add real credentials to the collection or environment.

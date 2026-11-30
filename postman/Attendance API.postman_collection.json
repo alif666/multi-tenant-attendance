@@ -1,0 +1,659 @@
+{
+  "info": {
+    "_postman_id": "9df1f48e-ec9c-4b97-9a26-6ba0f2e08c11",
+    "name": "Attendance API",
+    "description": "Milestone 0 tenant-scoped employee and attendance API requests. Collection identity headers simulate authentication and are not production credentials.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Health",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/actuator/health",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "actuator",
+            "health"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "List Employees",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-Tenant-Id",
+            "value": "{{tenant_id}}",
+            "type": "text"
+          },
+          {
+            "key": "X-Actor-Id",
+            "value": "{{admin_id}}",
+            "type": "text"
+          },
+          {
+            "key": "X-Actor-Role",
+            "value": "ADMIN",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/v1/employees",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "employees"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Get Employee",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-Tenant-Id",
+            "value": "{{tenant_id}}",
+            "type": "text"
+          },
+          {
+            "key": "X-Actor-Id",
+            "value": "{{admin_id}}",
+            "type": "text"
+          },
+          {
+            "key": "X-Actor-Role",
+            "value": "ADMIN",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/v1/employees/{{employee_id}}",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "employees",
+            "{{employee_id}}"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Create Employee",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          },
+          {
+            "key": "X-Tenant-Id",
+            "value": "{{tenant_id}}",
+            "type": "text"
+          },
+          {
+            "key": "X-Actor-Id",
+            "value": "{{admin_id}}",
+            "type": "text"
+          },
+          {
+            "key": "X-Actor-Role",
+            "value": "ADMIN",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/v1/employees",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "employees"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"officeId\": {{office_id}},\n  \"employeeNumber\": \"{{employee_number}}\",\n  \"firstName\": \"Postman\",\n  \"lastName\": \"Employee\",\n  \"email\": \"{{employee_email}}\",\n  \"phone\": \"+8801000000000\",\n  \"active\": true\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": [],
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const tag = Date.now().toString();",
+              "pm.collectionVariables.set('employee_number', 'API-' + tag);",
+              "pm.collectionVariables.set('employee_email', 'api-' + tag + '@example.test');"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('employee is created', () => pm.response.to.have.status(201));",
+              "if (pm.response.code === 201) {",
+              "  const id = pm.response.json().id.toString();",
+              "  pm.collectionVariables.set('created_employee_id', id);",
+              "  pm.collectionVariables.set('employee_id', id);",
+              "}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Update Employee",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          },
+          {
+            "key": "X-Tenant-Id",
+            "value": "{{tenant_id}}",
+            "type": "text"
+          },
+          {
+            "key": "X-Actor-Id",
+            "value": "{{admin_id}}",
+            "type": "text"
+          },
+          {
+            "key": "X-Actor-Role",
+            "value": "ADMIN",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/v1/employees/{{created_employee_id}}",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "employees",
+            "{{created_employee_id}}"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"officeId\": {{office_id}},\n  \"employeeNumber\": \"{{employee_number}}\",\n  \"firstName\": \"Postman\",\n  \"lastName\": \"Updated\",\n  \"email\": \"{{employee_email}}\",\n  \"phone\": \"+8801000000001\",\n  \"active\": true\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Get Self",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-Tenant-Id",
+            "value": "{{tenant_id}}",
+            "type": "text"
+          },
+          {
+            "key": "X-Actor-Id",
+            "value": "{{created_employee_id}}",
+            "type": "text"
+          },
+          {
+            "key": "X-Actor-Role",
+            "value": "EMPLOYEE",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/v1/employees/me",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "employees",
+            "me"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Update Self Profile",
+      "request": {
+        "method": "PATCH",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          },
+          {
+            "key": "X-Tenant-Id",
+            "value": "{{tenant_id}}",
+            "type": "text"
+          },
+          {
+            "key": "X-Actor-Id",
+            "value": "{{created_employee_id}}",
+            "type": "text"
+          },
+          {
+            "key": "X-Actor-Role",
+            "value": "EMPLOYEE",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/v1/employees/me",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "employees",
+            "me"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"phone\": \"+8801000000002\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Clock In",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          },
+          {
+            "key": "X-Tenant-Id",
+            "value": "{{tenant_id}}",
+            "type": "text"
+          },
+          {
+            "key": "X-Actor-Id",
+            "value": "{{created_employee_id}}",
+            "type": "text"
+          },
+          {
+            "key": "X-Actor-Role",
+            "value": "EMPLOYEE",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/v1/attendance/clock-in",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "attendance",
+            "clock-in"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"officeId\": {{office_id}},\n  \"latitude\": 23.8103,\n  \"longitude\": 90.4125,\n  \"accuracyMeters\": 8.0\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Clock Out",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          },
+          {
+            "key": "X-Tenant-Id",
+            "value": "{{tenant_id}}",
+            "type": "text"
+          },
+          {
+            "key": "X-Actor-Id",
+            "value": "{{created_employee_id}}",
+            "type": "text"
+          },
+          {
+            "key": "X-Actor-Role",
+            "value": "EMPLOYEE",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/v1/attendance/clock-out",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "attendance",
+            "clock-out"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"officeId\": {{office_id}},\n  \"latitude\": 23.8103,\n  \"longitude\": 90.4125,\n  \"accuracyMeters\": 8.0\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "List Pending",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-Tenant-Id",
+            "value": "{{tenant_id}}",
+            "type": "text"
+          },
+          {
+            "key": "X-Actor-Id",
+            "value": "{{admin_id}}",
+            "type": "text"
+          },
+          {
+            "key": "X-Actor-Role",
+            "value": "ADMIN",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/v1/attendance/pending",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "attendance",
+            "pending"
+          ]
+        }
+      },
+      "response": [],
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const createdId = pm.collectionVariables.get('created_employee_id');",
+              "if (pm.response.code === 200 && createdId) {",
+              "  const entries = pm.response.json();",
+              "  const createdEntry = entries.find(item => item.employeeId.toString() === createdId);",
+              "  const anotherEntry = entries.find(item => !createdEntry || item.id !== createdEntry.id);",
+              "  if (createdEntry) pm.collectionVariables.set('pending_attendance_id', createdEntry.id.toString());",
+              "  if (anotherEntry) pm.collectionVariables.set('bulk_attendance_id', anotherEntry.id.toString());",
+              "}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Decide Attendance",
+      "request": {
+        "method": "PATCH",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          },
+          {
+            "key": "X-Tenant-Id",
+            "value": "{{tenant_id}}",
+            "type": "text"
+          },
+          {
+            "key": "X-Actor-Id",
+            "value": "{{admin_id}}",
+            "type": "text"
+          },
+          {
+            "key": "X-Actor-Role",
+            "value": "ADMIN",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/v1/attendance/{{pending_attendance_id}}/decision",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "attendance",
+            "{{pending_attendance_id}}",
+            "decision"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"decision\": \"APPROVED\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Bulk Approve",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          },
+          {
+            "key": "X-Tenant-Id",
+            "value": "{{tenant_id}}",
+            "type": "text"
+          },
+          {
+            "key": "X-Actor-Id",
+            "value": "{{admin_id}}",
+            "type": "text"
+          },
+          {
+            "key": "X-Actor-Role",
+            "value": "ADMIN",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/v1/attendance/bulk-approve",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "attendance",
+            "bulk-approve"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"attendanceIds\": [{{bulk_attendance_id}}]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Delete Employee",
+      "request": {
+        "method": "DELETE",
+        "header": [
+          {
+            "key": "X-Tenant-Id",
+            "value": "{{tenant_id}}",
+            "type": "text"
+          },
+          {
+            "key": "X-Actor-Id",
+            "value": "{{admin_id}}",
+            "type": "text"
+          },
+          {
+            "key": "X-Actor-Role",
+            "value": "ADMIN",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/v1/employees/{{created_employee_id}}",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "employees",
+            "{{created_employee_id}}"
+          ]
+        }
+      },
+      "response": []
+    }
+  ],
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://localhost:8080",
+      "type": "string"
+    },
+    {
+      "key": "tenant_id",
+      "value": "1",
+      "type": "string"
+    },
+    {
+      "key": "admin_id",
+      "value": "1",
+      "type": "string"
+    },
+    {
+      "key": "employee_id",
+      "value": "6",
+      "type": "string"
+    },
+    {
+      "key": "employee_number",
+      "value": "API-EMP-001",
+      "type": "string"
+    },
+    {
+      "key": "employee_email",
+      "value": "api-employee-001@example.test",
+      "type": "string"
+    },
+    {
+      "key": "office_id",
+      "value": "101",
+      "type": "string"
+    },
+    {
+      "key": "attendance_id",
+      "value": "1",
+      "type": "string"
+    },
+    {
+      "key": "created_employee_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "pending_attendance_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "bulk_attendance_id",
+      "value": "",
+      "type": "string"
+    }
+  ]
+}

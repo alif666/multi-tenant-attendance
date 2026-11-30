@@ -1,0 +1,45 @@
+{
+  "id": "9b3f3566-3e89-4d46-a010-baa0ae918246",
+  "name": "Local",
+  "values": [
+    {
+      "key": "base_url",
+      "value": "http://localhost:8080",
+      "type": "default",
+      "enabled": true
+    },
+    {
+      "key": "tenant_id",
+      "value": "1",
+      "type": "default",
+      "enabled": true
+    },
+    {
+      "key": "admin_id",
+      "value": "1",
+      "type": "default",
+      "enabled": true
+    },
+    {
+      "key": "employee_id",
+      "value": "6",
+      "type": "default",
+      "enabled": true
+    },
+    {
+      "key": "office_id",
+      "value": "101",
+      "type": "default",
+      "enabled": true
+    },
+    {
+      "key": "attendance_id",
+      "value": "1",
+      "type": "default",
+      "enabled": true
+    }
+  ],
+  "_postman_variable_scope": "environment",
+  "_postman_exported_at": "2026-11-30T00:00:00.000Z",
+  "_postman_exported_using": "Codex"
+}

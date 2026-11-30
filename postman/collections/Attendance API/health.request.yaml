@@ -1,4 +1,0 @@
-$kind: http-request
-method: GET
-url: '{{base_url}}/actuator/health'
-order: 1000
