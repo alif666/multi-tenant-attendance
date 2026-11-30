@@ -45,3 +45,20 @@ export type PunchResponse = {
   officeWorkDate: string;
   status: string;
 };
+
+export type AuditEntry = {
+  id: number;
+  entityType: string;
+  recordId: string;
+  action: string;
+  changedFields: string;
+  actorType: string;
+  actorId: string;
+  actorRole: string;
+  occurredAtUtc: string;
+  channel: string;
+  correlationId: string;
+};
+
+export type AuditPage = { items: AuditEntry[]; page: number; size: number; totalElements: number; totalPages: number };
+export type AuditFilters = { entityType?: string; recordId?: string; actorId?: string; fromUtc?: string; toUtc?: string; page?: number; size?: number };

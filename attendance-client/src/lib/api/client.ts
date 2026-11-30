@@ -1,4 +1,4 @@
-import type { Attendance, Employee, Identity, PunchResponse } from "./types";
+import type { Attendance, AuditFilters, AuditPage, Employee, Identity, PunchResponse } from "./types";
 
 async function request<T>(identity: Identity, path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(path, {
@@ -38,6 +38,11 @@ export const attendanceApi = {
     request<Attendance>(identity, `/api/v1/attendance/${id}/decision`, { method: "PATCH", body: JSON.stringify({ decision }) }),
   bulkApprove: (identity: Identity, attendanceIds: number[]) =>
     request<{ updated: number }>(identity, "/api/v1/attendance/bulk-approve", { method: "POST", body: JSON.stringify({ attendanceIds }) }),
+  audit: (identity: Identity, filters: AuditFilters) => {
+    const params = new URLSearchParams();
+    Object.entries(filters).forEach(([key, value]) => { if (value !== undefined && value !== "") params.set(key, String(value)); });
+    return request<AuditPage>(identity, `/api/v1/audit?${params.toString()}`);
+  },
   punch: (identity: Identity, punch: "clock-in" | "clock-out", officeId: number, latitude: number, longitude: number, accuracyMeters: number) =>
     request<PunchResponse>(identity, `/api/v1/attendance/${punch}`, {
       method: "POST", body: JSON.stringify({ officeId, latitude, longitude, accuracyMeters }),

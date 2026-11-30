@@ -55,7 +55,7 @@ From the repository root, run `docker compose down` to stop the services while k
 |---|---|---|
 | Environment and four instances | Done | Docker Compose starts MySQL, Redis, Kafka, four Spring Boot instances, and an Nginx gateway. |
 | Seed data and attendance APIs | Done | Feature-driven employee and attendance APIs use tenant-scoped identity headers; punches persist through Kafka. |
-| Change log coverage and query API | In progress | Employee phone changes, soft deactivation, queued Clock In events, and bulk attendance approvals use the transactional MySQL outbox with retryable delivery; other write paths remain. Employee history query is tenant and office scoped. |
+| Change log coverage and query API | In progress | Employee phone changes, soft deactivation, queued Clock In events, and bulk attendance approvals use the transactional MySQL outbox with retryable delivery; other write paths remain. Admin audit explorer supports tenant and assigned-office scoped filters. |
 | Distributed scheduler and recovery | Not started | |
 | Automated tests and reviewer triggers | In progress | Focused API and service tests cover Milestone 0; change-log and scheduler scenarios remain. |
 
@@ -123,7 +123,21 @@ WHERE id = <event_id> AND status = 'FAILED';
 
 The server-generated operation UUID and actor, role, and channel `HTTP_API` are retained in both the outbox and delivered audit row. Sending the already-normalized phone creates no event. A queued Clock In uses the same transactional outbox: the consumer writes attendance and its audit event atomically, records the employee as actor, sets channel `QUEUE_CONSUMER`, and uses the punch event ID as its correlation ID. Duplicate Clock In deliveries do not create additional audit events. Bulk approval keeps its single tenant- and office-scoped SQL update. It locks and reads eligible pending IDs first, then batch-inserts one `ATTENDANCE` audit event per updated row in the same transaction. Every event uses the approving admin, role `ADMIN`, channel `HTTP_API`, status change `PENDING` → `APPROVED`, and one shared server-generated correlation ID. The endpoint returns after the approval and outbox rows commit; audit log rows appear as the worker delivers them.
 
-`GET /api/v1/audit?entityType=EMPLOYEE&recordId={employeeId}&page=0&size=20` returns employee history newest first (maximum page size 100). It requires an admin identity, scopes the audit query by tenant, and only returns employees in that admin's assigned offices. Inactive employees remain queryable. The response includes `items` and pagination totals; each item's `changedFields` is a JSON string with old/new values. The query table can lag until the outbox worker delivers a change.
+`GET /api/v1/audit` is admin-only and tenant-scoped. Optional filters are `entityType` (`EMPLOYEE` or `ATTENDANCE`), `recordId`, `actorId`, `fromUtc`, and `toUtc`, with `page` (default `0`) and `size` (default `20`, maximum `100`). UTC time filtering includes `fromUtc` and excludes `toUtc`; results are newest-first. Every result is restricted to an employee or attendance record in one of the admin's assigned offices. Supplying an employee entity and record ID preserves the employee-history behavior: an employee outside the tenant or assigned offices returns not found, and inactive employees remain queryable. The response includes `items` and pagination totals; each item's `changedFields` is a JSON string with old/new values. The query table can lag until the outbox worker delivers a change.
+
+The admin client includes an **Audit log** navigation section with entity, record, actor, and date/time filters, pagination, refresh, loading, empty, and error states. Date/time controls accept the viewer's local time and convert it to UTC for filtering; event times show both local time and the stored UTC value. **Audit history** on an employee row opens the explorer with that employee preselected. The API remains the security boundary and does not accept a tenant filter from the client.
+
+## Client checks
+
+From `attendance-client`, run the frontend checks with:
+
+```sh
+npm run lint
+npm run typecheck
+npm run build
+```
+
+The admin Audit log page supports employee and attendance filters, actor ID, record ID, UTC date range filtering, pagination, and assigned-office scoped results. Employee rows link to history for that record.
 
 ## Tests and Postman
 

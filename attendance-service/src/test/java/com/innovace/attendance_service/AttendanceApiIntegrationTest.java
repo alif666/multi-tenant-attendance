@@ -63,6 +63,8 @@ class AttendanceApiIntegrationTest {
     @Autowired AuditOutboxRepository auditOutboxRepository;
     @MockitoBean PunchPublisher punchPublisher;
     private final List<Long> createdEmployeeIds = new ArrayList<>();
+    private final List<Long> createdAttendanceIds = new ArrayList<>();
+    private final List<String> createdAuditActorIds = new ArrayList<>();
 
     @Test
     void tenantScopedEmployeeAndAttendanceFlowsWorkEndToEnd() throws Exception {
@@ -178,6 +180,63 @@ class AttendanceApiIntegrationTest {
                 "/api/v1/audit?entityType=EMPLOYEE&recordId=" + employeeId, 2, 3, "ADMIN", null).getStatusCode());
         assertEquals(HttpStatus.NOT_FOUND, request(HttpMethod.GET,
                 "/api/v1/audit?entityType=EMPLOYEE&recordId=" + employeeId, 1, 2, "ADMIN", null).getStatusCode());
+    }
+
+    @Test
+    void auditExplorerFiltersPaginateAndRespectAssignedOfficeScope() throws Exception {
+        long employeeId = createEmployee("AF-" + UUID.randomUUID(), "filter-" + UUID.randomUUID() + "@example.test");
+        String queryActor = "audit-" + UUID.randomUUID();
+        createdAuditActorIds.add(queryActor);
+        jdbc.update("INSERT INTO audit_log_entries (tenant_id, entity_type, record_id, action, changed_fields, actor_type, actor_id, actor_role, occurred_at_utc, channel, correlation_id) " +
+                "VALUES (1, 'EMPLOYEE', ?, 'UPDATE', JSON_OBJECT('phone', JSON_OBJECT('old','1','new','2')), 'USER', ?, 'ADMIN', '2025-01-01 12:00:00', 'HTTP_API', ?)",
+                Long.toString(employeeId), queryActor, UUID.randomUUID().toString());
+        jdbc.update("INSERT INTO audit_log_entries (tenant_id, entity_type, record_id, action, changed_fields, actor_type, actor_id, actor_role, occurred_at_utc, channel, correlation_id) " +
+                "VALUES (1, 'EMPLOYEE', ?, 'UPDATE', JSON_OBJECT('phone', JSON_OBJECT('old','2','new','3')), 'USER', ?, 'ADMIN', '2025-01-02 12:00:00', 'HTTP_API', ?)",
+                Long.toString(employeeId), queryActor, UUID.randomUUID().toString());
+        Long office101AttendanceId = createAttendanceInOffice(101);
+        Long office102AttendanceId = createAttendanceInOffice(102);
+        insertAttendanceAudit(office101AttendanceId, "2025-01-03 12:00:00", queryActor);
+        insertAttendanceAudit(office102AttendanceId, "2025-01-03 13:00:00", queryActor);
+
+        ResponseEntity<Map<String, Object>> firstPage = request(HttpMethod.GET,
+                "/api/v1/audit?entityType=EMPLOYEE&recordId=" + employeeId + "&actorId=" + queryActor + "&fromUtc=2025-01-01T00:00:00&toUtc=2025-01-03T00:00:00&page=0&size=1",
+                1, 1, "ADMIN", null);
+        assertEquals(HttpStatus.OK, firstPage.getStatusCode());
+        assertEquals(2, ((Number) firstPage.getBody().get("totalElements")).intValue());
+        assertEquals(2, ((Number) firstPage.getBody().get("totalPages")).intValue());
+        Map<String, Object> newest = (Map<String, Object>) ((List<?>) firstPage.getBody().get("items")).getFirst();
+        assertEquals("2025-01-02T12:00:00", newest.get("occurredAtUtc"));
+
+        ResponseEntity<Map<String, Object>> secondPage = request(HttpMethod.GET,
+                "/api/v1/audit?entityType=EMPLOYEE&recordId=" + employeeId + "&actorId=" + queryActor + "&page=1&size=1",
+                1, 1, "ADMIN", null);
+        assertEquals("2025-01-01T12:00:00", ((Map<?, ?>) ((List<?>) secondPage.getBody().get("items")).getFirst()).get("occurredAtUtc"));
+
+        ResponseEntity<Map<String, Object>> attendanceResults = request(HttpMethod.GET,
+                "/api/v1/audit?entityType=ATTENDANCE&actorId=" + queryActor, 1, 1, "ADMIN", null);
+        assertEquals(1, ((Number) attendanceResults.getBody().get("totalElements")).intValue(),
+                "The office 102 entry must not be visible to an admin assigned only to office 101");
+        ResponseEntity<Map<String, Object>> otherTenant = request(HttpMethod.GET,
+                "/api/v1/audit?entityType=EMPLOYEE&recordId=" + employeeId, 2, 3, "ADMIN", null);
+        assertEquals(HttpStatus.NOT_FOUND, otherTenant.getStatusCode(), "Cross-tenant employee history remains undiscoverable");
+    }
+
+    private long createAttendanceInOffice(long officeId) {
+        long employeeId = jdbc.queryForObject("SELECT id FROM employees WHERE tenant_id=1 AND office_id=? ORDER BY id LIMIT 1", Long.class, officeId);
+        LocalDate workDate = LocalDate.of(2098, 1, (int) officeId % 27 + 1);
+        while (jdbc.queryForObject("SELECT COUNT(*) FROM attendance_records WHERE tenant_id=1 AND employee_id=? AND work_date=?", Integer.class, employeeId, workDate) > 0)
+            workDate = workDate.plusDays(1);
+        jdbc.update("INSERT INTO attendance_records (tenant_id, office_id, employee_id, work_date, status) VALUES (1, ?, ?, ?, 'PENDING')",
+                officeId, employeeId, workDate);
+        long attendanceId = jdbc.queryForObject("SELECT id FROM attendance_records WHERE tenant_id=1 AND employee_id=? AND work_date=?", Long.class, employeeId, workDate);
+        createdAttendanceIds.add(attendanceId);
+        return attendanceId;
+    }
+
+    private void insertAttendanceAudit(long attendanceId, String occurredAt, String actorId) {
+        jdbc.update("INSERT INTO audit_log_entries (tenant_id, entity_type, record_id, action, changed_fields, actor_type, actor_id, actor_role, occurred_at_utc, channel, correlation_id) " +
+                "VALUES (1, 'ATTENDANCE', ?, 'UPDATE', JSON_OBJECT('status', JSON_OBJECT('old','PENDING','new','APPROVED')), 'USER', ?, 'ADMIN', ?, 'HTTP_API', ?)",
+                Long.toString(attendanceId), actorId, occurredAt, UUID.randomUUID().toString());
     }
 
     @Test
@@ -397,11 +456,15 @@ class AttendanceApiIntegrationTest {
 
     @AfterEach
     void cleanTestRows() {
-        if (createdEmployeeIds.isEmpty()) return;
-        jdbc.update("DELETE FROM attendance_records WHERE tenant_id = 1 AND employee_id IN (" +
-                String.join(",", createdEmployeeIds.stream().map(id -> "?").toList()) + ")",
-                createdEmployeeIds.toArray());
-        employees.deleteAllById(createdEmployeeIds);
+        if (!createdAuditActorIds.isEmpty()) jdbc.update("DELETE FROM audit_log_entries WHERE actor_id IN (" +
+                String.join(",", createdAuditActorIds.stream().map(id -> "?").toList()) + ")", createdAuditActorIds.toArray());
+        if (!createdAttendanceIds.isEmpty()) jdbc.update("DELETE FROM attendance_records WHERE id IN (" +
+                String.join(",", createdAttendanceIds.stream().map(id -> "?").toList()) + ")", createdAttendanceIds.toArray());
+        if (!createdEmployeeIds.isEmpty()) {
+            jdbc.update("DELETE FROM attendance_records WHERE tenant_id = 1 AND employee_id IN (" +
+                    String.join(",", createdEmployeeIds.stream().map(id -> "?").toList()) + ")", createdEmployeeIds.toArray());
+            employees.deleteAllById(createdEmployeeIds);
+        }
     }
 
     private long createEmployee(String number, String email) {

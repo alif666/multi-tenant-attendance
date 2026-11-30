@@ -5,8 +5,9 @@ import { attendanceApi } from "@/lib/api/client";
 import type { Attendance, Employee, Identity } from "@/lib/api/types";
 import { AdminWorkspace } from "@/features/admin/admin-workspace";
 import { EmployeeWorkspace } from "@/features/employee/employee-workspace";
+import { AuditExplorer } from "@/features/admin/audit-explorer";
 
-type Section = "overview" | "team" | "attendance" | "profile";
+type Section = "overview" | "team" | "attendance" | "audit" | "profile";
 
 export function AppShell() {
   const [identity, setIdentity] = useState<Identity>({ tenantId: 1, actorId: 1, role: "ADMIN" });
@@ -17,6 +18,7 @@ export function AppShell() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [auditRecordId, setAuditRecordId] = useState("");
 
   const load = useCallback(async (who = identity) => {
     setLoading(true); setError("");
@@ -42,6 +44,7 @@ export function AppShell() {
     setIdentity(next); setSection(role === "ADMIN" ? "overview" : "profile");
   };
   const refresh = () => load();
+  const showEmployeeAudit = (recordId: number) => { setAuditRecordId(String(recordId)); setSection("audit"); };
   const runAction = async (action: () => Promise<unknown>, success: string) => {
     setError(""); setNotice("");
     try { await action(); setNotice(success); await load(); }
@@ -49,7 +52,7 @@ export function AppShell() {
   };
 
   const nav = useMemo(() => identity.role === "ADMIN" ? [
-    ["overview", "Overview", "⌂"], ["team", "People", "♙"], ["attendance", "Approvals", "◷"],
+    ["overview", "Overview", "⌂"], ["team", "People", "♙"], ["attendance", "Approvals", "◷"], ["audit", "Audit log", "◴"],
   ] as const : [["profile", "My profile", "♙"], ["overview", "Clock in / out", "◷"]] as const, [identity.role]);
   const activeEmployees = employees.filter(person => person.active).length;
 
@@ -67,11 +70,11 @@ export function AppShell() {
     </aside>
 
     <main className="main-panel">
-      <header className="topbar"><div className="breadcrumbs"><span>Workspace</span><span className="crumb-slash">/</span><strong>{section === "overview" ? "Overview" : section === "team" ? "People" : section === "attendance" ? "Approvals" : "My profile"}</strong></div><div className="topbar-actions"><label className="identity-control"><span>View as</span><select value={identity.role} onChange={event => setActorRole(event.target.value as Identity["role"])}><option value="ADMIN">Admin</option><option value="EMPLOYEE">Employee</option></select></label><button className="icon-button" aria-label="Notifications" onClick={() => setNotice("You’re all caught up.")}>♧<i /></button><span className="avatar avatar-small">{identity.role === "ADMIN" ? "JD" : "AM"}</span></div></header>
+      <header className="topbar"><div className="breadcrumbs"><span>Workspace</span><span className="crumb-slash">/</span><strong>{section === "overview" ? "Overview" : section === "team" ? "People" : section === "attendance" ? "Approvals" : section === "audit" ? "Audit log" : "My profile"}</strong></div><div className="topbar-actions"><label className="identity-control"><span>View as</span><select value={identity.role} onChange={event => setActorRole(event.target.value as Identity["role"])}><option value="ADMIN">Admin</option><option value="EMPLOYEE">Employee</option></select></label><button className="icon-button" aria-label="Notifications" onClick={() => setNotice("You’re all caught up.")}>♧<i /></button><span className="avatar avatar-small">{identity.role === "ADMIN" ? "JD" : "AM"}</span></div></header>
       <div className="content-area">
         {error && <div className="alert alert-error" role="alert"><span>!</span>{error}<button onClick={() => setError("")}>×</button></div>}
         {notice && <div className="alert alert-success" role="status"><span>✓</span>{notice}<button onClick={() => setNotice("")}>×</button></div>}
-        {identity.role === "ADMIN" ? <AdminWorkspace section={section} setSection={setSection} identity={identity} employees={employees} pending={pending} activeEmployees={activeEmployees} loading={loading} refresh={refresh} runAction={runAction} /> : <EmployeeWorkspace section={section} setSection={setSection} identity={identity} employee={self} loading={loading} runAction={runAction} />}
+        {identity.role === "ADMIN" ? section === "audit" ? <AuditExplorer key={auditRecordId} identity={identity} initialRecordId={auditRecordId} onRefresh={refresh} /> : <AdminWorkspace section={section} setSection={setSection} identity={identity} employees={employees} pending={pending} activeEmployees={activeEmployees} loading={loading} refresh={refresh} runAction={runAction} onViewAudit={showEmployeeAudit} /> : <EmployeeWorkspace section={section === "audit" ? "overview" : section} setSection={setSection} identity={identity} employee={self} loading={loading} runAction={runAction} />}
         <footer className="page-footer"><span>© 2025 Attendly, Inc.</span><span><a href="#privacy">Privacy</a><a href="#terms">Terms</a><a href="https://nextjs.org/docs" target="_blank" rel="noreferrer">Help center ↗</a></span></footer>
       </div>
     </main>
