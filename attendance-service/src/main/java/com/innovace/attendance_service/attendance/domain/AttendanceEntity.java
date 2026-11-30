@@ -79,6 +79,12 @@ public class AttendanceEntity {
         this.decidedAtUtc = null;
     }
 
+    public void markLate() {
+        this.status = "LATE";
+        this.decidedByEmployeeId = null;
+        this.decidedAtUtc = null;
+    }
+
     @PrePersist void beforeInsert() {
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
         if (createdAtUtc == null) createdAtUtc = now;

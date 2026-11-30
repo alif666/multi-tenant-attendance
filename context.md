@@ -529,3 +529,28 @@ Finish audit capture for employee create/update, single attendance decisions, an
 ### Next task
 
 - Implement issue #4's scheduler API and distributed work processing, retaining the required legacy write paths and completing any needed scheduler audit capture.
+
+## 2026-12-01 - Milestone 2 scheduler implementation slice
+
+### Completed
+
+- Added Flyway migration V7 with tenant-scoped durable scheduler runs and office/work-date items, unique run/item keys, claim leases, attempts, retry timestamps, errors, and instance participation.
+- Added a 15-minute UTC slot materializer with catch-up from the most recent persisted slot, plus a separate five-second worker loop. Claims use MySQL `FOR UPDATE SKIP LOCKED`; expired leases can be reclaimed, and exhausted expired claims become failed. Each work item and its attendance/audit writes run transactionally.
+- Added the office-local late policy using each office's timezone, workday, and `late_after_local_time`. Exactly 10:00 is not late; after cutoff is late. Late attendance creates or updates the unique tenant/employee/work-date record, and scheduler transitions enqueue audit events under system actor `late-detection-scheduler` and channel `SCHEDULER`.
+- Updated queued first Clock In handling so a first punch after the office cutoff is stored as `LATE`; a subsequent punch on a no-punch late row returns it to `PENDING`. The audit changed-fields payload now reports the actual old/new status.
+- Added admin endpoints for job metadata, scoped run history/details, manual scoped runs, and retrying failed scoped items. Added a one-shot failure-injection endpoint only under `local` or `test` profiles.
+- Added the scheduler routes to the Postman v2.1 collection, including local failure injection, and added unit coverage for cutoff boundaries, DST-local cutoff conversion, catch-up after work date, and queued late punches.
+
+### Verification
+
+- Full backend suite: `GRADLE_USER_HOME=<repo>/.gradle-user-home .\\gradlew.bat test` - `BUILD SUCCESSFUL` (18 tests completed before the final focused policy/audit additions; one initial run exposed a missing mock office cutoff and was corrected).
+- Final focused run: `GRADLE_USER_HOME=<repo>/.gradle-user-home .\\gradlew.bat test --tests com.innovace.attendance_service.scheduler.service.LateAttendancePolicyTest --tests com.innovace.attendance_service.attendance.consumer.PunchPersistenceConsumerTest` - `BUILD SUCCESSFUL`.
+- Queued audit integration: selected `AttendanceApiIntegrationTest.queuedClockInAuditUsesEmployeeActorAndQueueConsumerChannel` together with the consumer tests - `BUILD SUCCESSFUL`.
+- `git diff --check` passed. The Postman collection parsed successfully as JSON.
+- Scheduler migration was applied during Spring test startup. No four-instance concurrency, forced-retry/recovery, manual recovery, scheduler API, or live DST acceptance scenario was run. Postman CLI validation was not run.
+
+### Decisions and next task
+
+- Work items represent one tenant/office/local work date per scheduled slot. A later slot repeats the office/day check, while the attendance uniqueness constraint makes late marking idempotent.
+- Retry delays are 15, 30, 60, and 120 seconds with five maximum claim attempts and a two-minute lease. Exhausted failures are reported as `FAILED` when every item fails and `PARTIAL_FAILED` otherwise.
+- README reviewer commands and outcomes remain to be written after exercising the scheduler API and four-instance recovery scenarios. Next: add database-backed claim/recovery and tenant/office API tests, run the four-instance scenarios, then update reviewer documentation with exact verified results.- Additional scheduler endpoint test: `GRADLE_USER_HOME=<repo>/.gradle-user-home .\\gradlew.bat test --tests com.innovace.attendance_service.AttendanceApiIntegrationTest.schedulerMetadataAndRunHistoryRequireAdminIdentity --tests com.innovace.attendance_service.scheduler.service.LateAttendancePolicyTest` - `BUILD SUCCESSFUL`; verified metadata/run-list HTTP responses and employee-role denial.

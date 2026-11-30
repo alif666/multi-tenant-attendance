@@ -4,6 +4,7 @@ import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import java.time.LocalTime;
 
 @Entity
 @Table(name = "offices")
@@ -18,9 +19,12 @@ public class OfficeEntity {
     private String name;
     @Column(nullable = false, length = 64)
     private String timezone;
+    @Column(name = "late_after_local_time", nullable = false)
+    private LocalTime lateAfterLocalTime;
 
     protected OfficeEntity() {}
     public Long getId() { return id; }
     public Long getTenantId() { return tenantId; }
     public String getTimezone() { return timezone; }
+    public LocalTime getLateAfterLocalTime() { return lateAfterLocalTime; }
 }

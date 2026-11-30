@@ -90,13 +90,13 @@ public class AuditServiceImpl implements AuditService {
 
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
-    public void recordQueuedClockIn(PunchEvent event, long attendanceId, String action, String oldStatus) {
+    public void recordQueuedClockIn(PunchEvent event, long attendanceId, String action, String oldStatus, String newStatus) {
         Map<String, Object> changedFields = new LinkedHashMap<>();
         changedFields.put("clockInAtUtc", change(null, LocalDateTime.ofInstant(event.occurredAt(), ZoneOffset.UTC)));
         changedFields.put("clockInLatitude", change(null, event.latitude()));
         changedFields.put("clockInLongitude", change(null, event.longitude()));
         changedFields.put("clockInAccuracyMeters", change(null, event.accuracyMeters()));
-        if (!Objects.equals(oldStatus, "PENDING")) changedFields.put("status", change(oldStatus, "PENDING"));
+        if (!Objects.equals(oldStatus, newStatus)) changedFields.put("status", change(oldStatus, newStatus));
 
         outboxRepository.save(new AuditOutboxEntry(event.tenantId(), "ATTENDANCE", Long.toString(attendanceId),
                 action, objectMapper.writeValueAsString(changedFields), "USER", Long.toString(event.employeeId()),

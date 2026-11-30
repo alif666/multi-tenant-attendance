@@ -67,6 +67,24 @@ class AttendanceApiIntegrationTest {
     private final List<String> createdAuditActorIds = new ArrayList<>();
 
     @Test
+    void schedulerMetadataAndRunHistoryRequireAdminIdentity() {
+        ResponseEntity<Map<String, Object>> metadata = request(HttpMethod.GET,
+                "/api/v1/scheduler/late-detection/job", 1, 1, "ADMIN", null);
+        assertEquals(HttpStatus.OK, metadata.getStatusCode());
+        assertEquals("0 */15 * * * *", metadata.getBody().get("schedule"));
+        assertEquals("UTC", metadata.getBody().get("timezone"));
+        assertEquals(5, ((Number) metadata.getBody().get("maxAttempts")).intValue());
+
+        ResponseEntity<List<Map<String, Object>>> runs = http.exchange("/api/v1/scheduler/late-detection/runs",
+                HttpMethod.GET, new HttpEntity<>(headers(1, 1, "ADMIN")), new ParameterizedTypeReference<>() {});
+        assertEquals(HttpStatus.OK, runs.getStatusCode());
+
+        ResponseEntity<Map<String, Object>> employeeAccess = request(HttpMethod.GET,
+                "/api/v1/scheduler/late-detection/job", 1, 6, "EMPLOYEE", null);
+        assertEquals(HttpStatus.FORBIDDEN, employeeAccess.getStatusCode());
+    }
+
+    @Test
     void tenantScopedEmployeeAndAttendanceFlowsWorkEndToEnd() throws Exception {
         doAnswer(invocation -> {
             PunchEvent event = invocation.getArgument(0);

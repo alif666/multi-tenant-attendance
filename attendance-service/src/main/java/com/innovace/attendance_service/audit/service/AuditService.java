@@ -16,5 +16,5 @@ public interface AuditService {
     void recordAttendanceBulkApproval(ActorContext actor, List<Long> attendanceIds,
                                       AuditOperationContext operationContext);
 
-    void recordQueuedClockIn(PunchEvent event, long attendanceId, String action, String oldStatus);
+    void recordQueuedClockIn(PunchEvent event, long attendanceId, String action, String oldStatus, String newStatus);
 }

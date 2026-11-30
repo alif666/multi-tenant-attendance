@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "9df1f48e-ec9c-4b97-9a26-6ba0f2e08c11",
     "name": "Attendance API",
-    "description": "Milestone 0 tenant-scoped employee and attendance API requests. Collection identity headers simulate authentication and are not production credentials.",
+    "description": "Tenant-scoped attendance, audit, and late-detection scheduler API requests. Collection identity headers simulate authentication and are not production credentials. Scheduler failure injection exists only under local/test profiles.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "item": [
@@ -618,6 +618,59 @@
         }
       },
       "response": []
+    },
+    {
+      "name": "Late Scheduler Job Metadata",
+      "request": { "method": "GET", "header": [
+        { "key": "X-Tenant-Id", "value": "{{tenant_id}}", "type": "text" },
+        { "key": "X-Actor-Id", "value": "{{admin_id}}", "type": "text" },
+        { "key": "X-Actor-Role", "value": "ADMIN", "type": "text" }
+      ], "url": "{{base_url}}/api/v1/scheduler/late-detection/job" },
+      "response": []
+    },
+    {
+      "name": "Late Scheduler Run History",
+      "request": { "method": "GET", "header": [
+        { "key": "X-Tenant-Id", "value": "{{tenant_id}}", "type": "text" },
+        { "key": "X-Actor-Id", "value": "{{admin_id}}", "type": "text" },
+        { "key": "X-Actor-Role", "value": "ADMIN", "type": "text" }
+      ], "url": "{{base_url}}/api/v1/scheduler/late-detection/runs" },
+      "response": []
+    },
+    {
+      "name": "Trigger Late Scheduler Run",
+      "request": { "method": "POST", "header": [
+        { "key": "X-Tenant-Id", "value": "{{tenant_id}}", "type": "text" },
+        { "key": "X-Actor-Id", "value": "{{admin_id}}", "type": "text" },
+        { "key": "X-Actor-Role", "value": "ADMIN", "type": "text" }
+      ], "url": "{{base_url}}/api/v1/scheduler/late-detection/runs" },
+      "response": [],
+      "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+        "if (pm.response.code === 200) pm.collectionVariables.set('scheduler_run_id', pm.response.json().id.toString());"
+      ] } }]
+    },
+    {
+      "name": "Get Late Scheduler Run",
+      "request": { "method": "GET", "header": [
+        { "key": "X-Tenant-Id", "value": "{{tenant_id}}", "type": "text" },
+        { "key": "X-Actor-Id", "value": "{{admin_id}}", "type": "text" },
+        { "key": "X-Actor-Role", "value": "ADMIN", "type": "text" }
+      ], "url": "{{base_url}}/api/v1/scheduler/late-detection/runs/{{scheduler_run_id}}" },
+      "response": []
+    },
+    {
+      "name": "Retry Failed Scheduler Items",
+      "request": { "method": "POST", "header": [
+        { "key": "X-Tenant-Id", "value": "{{tenant_id}}", "type": "text" },
+        { "key": "X-Actor-Id", "value": "{{admin_id}}", "type": "text" },
+        { "key": "X-Actor-Role", "value": "ADMIN", "type": "text" }
+      ], "url": "{{base_url}}/api/v1/scheduler/late-detection/runs/{{scheduler_run_id}}/retry" },
+      "response": []
+    },
+    {
+      "name": "Arm Local Scheduler Failure Injection",
+      "request": { "method": "POST", "header": [], "url": "{{base_url}}/api/v1/scheduler/late-detection/failure-injection" },
+      "response": []
     }
   ],
   "variable": [
@@ -673,6 +726,11 @@
     },
     {
       "key": "bulk_attendance_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "scheduler_run_id",
       "value": "",
       "type": "string"
     }

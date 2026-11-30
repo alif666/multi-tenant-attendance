@@ -21,6 +21,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -66,6 +67,8 @@ class PunchPersistenceConsumerTest {
         EmployeeEntity employee = new EmployeeEntity(tenant, officeId, "E-6", "Test", "User", "test@example.test", null, true);
         OfficeEntity office = org.mockito.Mockito.mock(OfficeEntity.class);
         when(office.getId()).thenReturn(officeId);
+        when(office.getTimezone()).thenReturn("Asia/Dhaka");
+        when(office.getLateAfterLocalTime()).thenReturn(LocalTime.of(10, 0));
         when(employees.findByTenantIdAndId(tenant, employeeId)).thenReturn(Optional.of(employee));
         when(offices.findByTenantIdAndId(tenant, officeId)).thenReturn(Optional.of(office));
         LocalDate workDate = LocalDate.of(2026, 11, 30);
@@ -81,6 +84,35 @@ class PunchPersistenceConsumerTest {
 
         consumer.consume(new ObjectMapper().writeValueAsString(event));
 
-        verify(auditService).recordQueuedClockIn(eq(event), eq(42L), eq("CREATE"), eq(null));
+        verify(auditService).recordQueuedClockIn(eq(event), eq(42L), eq("CREATE"), eq(null), eq("PENDING"));
+    }
+
+    @Test
+    void firstClockInAfterOfficeCutoffIsLate() throws Exception {
+        long tenant = 1, employeeId = 6, officeId = 101;
+        EmployeeEntity employee = new EmployeeEntity(tenant, officeId, "E-6", "Test", "User", "test@example.test", null, true);
+        OfficeEntity office = org.mockito.Mockito.mock(OfficeEntity.class);
+        when(office.getId()).thenReturn(officeId);
+        when(office.getTimezone()).thenReturn("Asia/Dhaka");
+        when(office.getLateAfterLocalTime()).thenReturn(LocalTime.of(10, 0));
+        when(employees.findByTenantIdAndId(tenant, employeeId)).thenReturn(Optional.of(employee));
+        when(offices.findByTenantIdAndId(tenant, officeId)).thenReturn(Optional.of(office));
+        LocalDate workDate = LocalDate.of(2026, 11, 30);
+        when(attendance.findByTenantIdAndEmployeeIdAndWorkDate(tenant, employeeId, workDate)).thenReturn(Optional.empty());
+        PunchEvent event = new PunchEvent(UUID.randomUUID(), tenant, employeeId, officeId, workDate,
+                PunchType.CLOCK_IN, Instant.parse("2026-11-30T04:01:00Z"), BigDecimal.ONE, BigDecimal.TEN, null);
+        when(attendance.save(any(AttendanceEntity.class))).thenAnswer(invocation -> {
+            AttendanceEntity saved = invocation.getArgument(0);
+            org.springframework.test.util.ReflectionTestUtils.setField(saved, "id", 42L);
+            return saved;
+        });
+        consumer = new PunchPersistenceConsumer(new ObjectMapper(), attendance, employees, offices, auditService);
+
+        consumer.consume(new ObjectMapper().writeValueAsString(event));
+
+        org.mockito.ArgumentCaptor<AttendanceEntity> saved = org.mockito.ArgumentCaptor.forClass(AttendanceEntity.class);
+        verify(attendance).save(saved.capture());
+        org.junit.jupiter.api.Assertions.assertEquals("LATE", saved.getValue().getStatus());
+        verify(auditService).recordQueuedClockIn(eq(event), eq(42L), eq("CREATE"), eq(null), eq("LATE"));
     }
 }

@@ -13,6 +13,7 @@ import com.innovace.attendance_service.employee.repository.EmployeeRepository;
 import com.innovace.attendance_service.employee.repository.OfficeRepository;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.time.ZoneId;
 import org.springframework.http.HttpStatus;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
@@ -53,12 +54,14 @@ public class PunchPersistenceConsumer {
             if (record == null) {
                 record = AttendanceEntity.clockedIn(event.tenantId(), event.officeId(), event.employeeId(), event.workDate(),
                         atUtc, event.latitude(), event.longitude(), event.accuracyMeters());
+                if (atUtc.atZone(ZoneOffset.UTC).withZoneSameInstant(ZoneId.of(office.getTimezone()))
+                        .toLocalTime().isAfter(office.getLateAfterLocalTime())) record.markLate();
             } else {
                 record.clockIn(atUtc, event.latitude(), event.longitude(), event.accuracyMeters());
                 record.markPending();
             }
             AttendanceEntity saved = attendance.save(record);
-            auditService.recordQueuedClockIn(event, saved.getId(), created ? "CREATE" : "UPDATE", oldStatus);
+            auditService.recordQueuedClockIn(event, saved.getId(), created ? "CREATE" : "UPDATE", oldStatus, saved.getStatus());
             return;
         }
         if (record == null || record.getClockInAtUtc() == null) throw new IllegalStateException("Clock Out arrived before Clock In persistence");
