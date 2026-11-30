@@ -1,0 +1,41 @@
+$kind: http-request
+method: POST
+url: '{{base_url}}/api/v1/employees'
+order: 4000
+headers:
+  - key: Content-Type
+    value: application/json
+  - key: X-Tenant-Id
+    value: '{{tenant_id}}'
+  - key: X-Actor-Id
+    value: '{{admin_id}}'
+  - key: X-Actor-Role
+    value: ADMIN
+body:
+  type: json
+  content: |-
+    {
+      "officeId": {{office_id}},
+      "employeeNumber": "{{employee_number}}",
+      "firstName": "Postman",
+      "lastName": "Employee",
+      "email": "{{employee_email}}",
+      "phone": "+8801000000000",
+      "active": true
+    }
+scripts:
+  - type: beforeRequest
+    language: text/javascript
+    code: |-
+      const tag = Date.now().toString();
+      pm.collectionVariables.set('employee_number', 'API-' + tag);
+      pm.collectionVariables.set('employee_email', 'api-' + tag + '@example.test');
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('employee is created', () => pm.response.to.have.status(201));
+      if (pm.response.code === 201) {
+        const id = pm.response.json().id.toString();
+        pm.collectionVariables.set('created_employee_id', id);
+        pm.collectionVariables.set('employee_id', id);
+      }

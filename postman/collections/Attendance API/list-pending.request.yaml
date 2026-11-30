@@ -1,0 +1,23 @@
+$kind: http-request
+method: GET
+url: '{{base_url}}/api/v1/attendance/pending'
+order: 10000
+headers:
+  - key: X-Tenant-Id
+    value: '{{tenant_id}}'
+  - key: X-Actor-Id
+    value: '{{admin_id}}'
+  - key: X-Actor-Role
+    value: ADMIN
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      const createdId = pm.collectionVariables.get('created_employee_id');
+      if (pm.response.code === 200 && createdId) {
+        const entries = pm.response.json();
+        const createdEntry = entries.find(item => item.employeeId.toString() === createdId);
+        const anotherEntry = entries.find(item => !createdEntry || item.id !== createdEntry.id);
+        if (createdEntry) pm.collectionVariables.set('pending_attendance_id', createdEntry.id.toString());
+        if (anotherEntry) pm.collectionVariables.set('bulk_attendance_id', anotherEntry.id.toString());
+      }
