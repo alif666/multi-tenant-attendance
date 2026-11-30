@@ -254,6 +254,78 @@ class AttendanceApiIntegrationTest {
         assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM audit_outbox WHERE correlation_id = ? AND status = 'DELIVERED'", Integer.class, suffix));
     }
 
+    @Test
+    void bulkApprovingFiveHundredRecordsCreatesActorAttributedAuditRowsWithSharedCorrelation() {
+        String suffix = UUID.randomUUID().toString();
+        List<Long> bulkEmployeeIds = new ArrayList<>();
+        jdbc.batchUpdate("INSERT INTO employees (tenant_id, office_id, employee_number, first_name, last_name, email) " +
+                        "VALUES (1, 101, ?, 'Bulk', 'Approval', ?)",
+                java.util.stream.LongStream.range(0, 500).boxed().toList(), 500,
+                (ps, index) -> {
+                    ps.setString(1, "B" + suffix.substring(0, 8) + "-" + index);
+                    ps.setString(2, "bulk-" + suffix + "-" + index + "@example.test");
+                });
+        bulkEmployeeIds.addAll(jdbc.query("SELECT id FROM employees WHERE tenant_id = 1 AND employee_number LIKE ?",
+                (rs, rowNum) -> rs.getLong(1), "B" + suffix.substring(0, 8) + "-%"));
+        createdEmployeeIds.addAll(bulkEmployeeIds);
+        jdbc.batchUpdate("INSERT INTO attendance_records (tenant_id, office_id, employee_id, work_date, status) " +
+                        "VALUES (1, 101, ?, '2099-01-01', 'PENDING')", bulkEmployeeIds, 500,
+                (ps, employeeId) -> ps.setLong(1, employeeId));
+        List<Long> attendanceIds = jdbc.query("SELECT id FROM attendance_records WHERE tenant_id = 1 " +
+                        "AND employee_id IN (" + String.join(",", java.util.Collections.nCopies(500, "?")) + ") " +
+                        "AND work_date = '2099-01-01' ORDER BY id",
+                (rs, rowNum) -> rs.getLong(1), bulkEmployeeIds.toArray());
+        assertEquals(500, attendanceIds.size());
+
+        ResponseEntity<Map<String, Object>> response = request(HttpMethod.POST,
+                "/api/v1/attendance/bulk-approve", 1, 1, "ADMIN", Map.of("attendanceIds", attendanceIds));
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertEquals(500, ((Number) response.getBody().get("updated")).intValue());
+        String correlationId = jdbc.queryForObject("SELECT MIN(correlation_id) FROM audit_outbox WHERE tenant_id = 1 " +
+                "AND entity_type = 'ATTENDANCE' AND correlation_id IS NOT NULL AND record_id IN (" +
+                String.join(",", java.util.Collections.nCopies(500, "?")) + ")", String.class, attendanceIds.toArray());
+        assertNotNull(correlationId);
+        assertEquals(500, jdbc.queryForObject("SELECT COUNT(*) FROM audit_outbox WHERE tenant_id = 1 " +
+                "AND entity_type = 'ATTENDANCE' AND correlation_id = ? AND actor_id = '1' " +
+                "AND actor_role = 'ADMIN' AND channel = 'HTTP_API' AND status = 'PENDING'", Integer.class, correlationId));
+        int drainBatches = 0;
+        while (drainBatches++ < 100 && jdbc.queryForObject("SELECT COUNT(*) FROM audit_outbox " +
+                "WHERE correlation_id = ? AND status = 'PENDING'", Integer.class, correlationId) > 0) {
+            auditOutboxWorker.drain();
+        }
+        assertEquals(500, jdbc.queryForObject("SELECT COUNT(*) FROM audit_log_entries WHERE tenant_id = 1 " +
+                "AND entity_type = 'ATTENDANCE' AND correlation_id = ? AND actor_id = '1' " +
+                "AND actor_role = 'ADMIN' AND channel = 'HTTP_API'", Integer.class, correlationId));
+        Map<String, Object> audit = jdbc.queryForMap("SELECT changed_fields, actor_type FROM audit_log_entries " +
+                "WHERE correlation_id = ? LIMIT 1", correlationId);
+        assertEquals("USER", audit.get("actor_type"));
+        assertEquals("PENDING", objectMapper.readTree((String) audit.get("changed_fields")).path("status").path("old").asText());
+        assertEquals("APPROVED", objectMapper.readTree((String) audit.get("changed_fields")).path("status").path("new").asText());
+    }
+
+    @Test
+    void bulkApprovalAndAuditEnqueueRollBackTogetherWhenOutboxInsertFails() {
+        String suffix = UUID.randomUUID().toString();
+        long employeeId = createEmployee("BF-" + suffix.substring(0, 8), "bulk-fail-" + suffix + "@example.test");
+        jdbc.update("INSERT INTO attendance_records (tenant_id, office_id, employee_id, work_date, status) " +
+                "VALUES (1, 101, ?, '2099-01-02', 'PENDING')", employeeId);
+        Long attendanceId = jdbc.queryForObject("SELECT id FROM attendance_records WHERE tenant_id = 1 " +
+                "AND employee_id = ? AND work_date = '2099-01-02'", Long.class, employeeId);
+        jdbc.execute("CREATE TRIGGER trg_test_reject_bulk_outbox BEFORE INSERT ON audit_outbox " +
+                "FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'forced bulk audit failure'");
+        try {
+            ResponseEntity<Map<String, Object>> failed = request(HttpMethod.POST,
+                    "/api/v1/attendance/bulk-approve", 1, 1, "ADMIN", Map.of("attendanceIds", List.of(attendanceId)));
+            assertTrue(failed.getStatusCode().is5xxServerError());
+            assertEquals("PENDING", jdbc.queryForObject("SELECT status FROM attendance_records WHERE tenant_id = 1 " +
+                    "AND id = ?", String.class, attendanceId));
+            assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM audit_outbox WHERE entity_type = 'ATTENDANCE' " +
+                    "AND record_id = ?", Integer.class, Long.toString(attendanceId)));
+        } finally {
+            jdbc.execute("DROP TRIGGER trg_test_reject_bulk_outbox");
+        }
+    }
+
     @AfterEach
     void cleanTestRows() {
         if (createdEmployeeIds.isEmpty()) return;

@@ -5,11 +5,15 @@ import com.innovace.attendance_service.audit.domain.AuditOutboxEntry;
 import com.innovace.attendance_service.audit.service.AuditService;
 import com.innovace.attendance_service.audit.service.AuditOperationContext;
 import com.innovace.attendance_service.common.ActorContext;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
@@ -18,10 +22,12 @@ import tools.jackson.databind.ObjectMapper;
 public class AuditServiceImpl implements AuditService {
     private final AuditOutboxRepository outboxRepository;
     private final ObjectMapper objectMapper;
+    private final JdbcTemplate jdbc;
 
-    public AuditServiceImpl(AuditOutboxRepository outboxRepository, ObjectMapper objectMapper) {
+    public AuditServiceImpl(AuditOutboxRepository outboxRepository, ObjectMapper objectMapper, JdbcTemplate jdbc) {
         this.outboxRepository = outboxRepository;
         this.objectMapper = objectMapper;
+        this.jdbc = jdbc;
     }
 
     @Override
@@ -43,5 +49,29 @@ public class AuditServiceImpl implements AuditService {
         outboxRepository.save(new AuditOutboxEntry(actor.tenantId(), "EMPLOYEE", Long.toString(employeeId),
                 "UPDATE", changedFields, "USER", Long.toString(actor.actorId()), actor.role().name(),
                 "HTTP_API", operationContext.correlationId()));
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void recordAttendanceBulkApproval(ActorContext actor, List<Long> attendanceIds,
+                                             AuditOperationContext operationContext) {
+        if (attendanceIds.isEmpty()) return;
+        String changedFields = objectMapper.writeValueAsString(Map.of("status", Map.of(
+                "old", "PENDING", "new", "APPROVED")));
+        LocalDateTime occurredAtUtc = LocalDateTime.now(ZoneOffset.UTC);
+        jdbc.batchUpdate("INSERT INTO audit_outbox (tenant_id, entity_type, record_id, action, changed_fields, " +
+                        "actor_type, actor_id, actor_role, occurred_at_utc, channel, correlation_id, status, " +
+                        "attempt_count, next_attempt_at_utc) VALUES (?, 'ATTENDANCE', ?, 'UPDATE', ?, 'USER', ?, " +
+                        "?, ?, 'HTTP_API', ?, 'PENDING', 0, ?)", attendanceIds, attendanceIds.size(),
+                (ps, attendanceId) -> {
+                    ps.setLong(1, actor.tenantId());
+                    ps.setString(2, Long.toString(attendanceId));
+                    ps.setString(3, changedFields);
+                    ps.setString(4, Long.toString(actor.actorId()));
+                    ps.setString(5, actor.role().name());
+                    ps.setObject(6, occurredAtUtc);
+                    ps.setString(7, operationContext.correlationId());
+                    ps.setObject(8, occurredAtUtc);
+                });
     }
 }

@@ -55,7 +55,7 @@ From the repository root, run `docker compose down` to stop the services while k
 |---|---|---|
 | Environment and four instances | Done | Docker Compose starts MySQL, Redis, Kafka, four Spring Boot instances, and an Nginx gateway. |
 | Seed data and attendance APIs | Done | Feature-driven employee and attendance APIs use tenant-scoped identity headers; punches persist through Kafka. |
-| Change log coverage and query API | In progress | Employee self-service phone changes use a transactional MySQL outbox with retryable delivery; other write paths and the query API remain. |
+| Change log coverage and query API | In progress | Employee phone changes and bulk attendance approvals use the transactional MySQL outbox with retryable delivery; other write paths and the query API remain. |
 | Distributed scheduler and recovery | Not started | |
 | Automated tests and reviewer triggers | In progress | Focused API and service tests cover Milestone 0; change-log and scheduler scenarios remain. |
 
@@ -121,7 +121,7 @@ SET status = 'PENDING', attempt_count = 0, next_attempt_at_utc = UTC_TIMESTAMP(6
 WHERE id = <event_id> AND status = 'FAILED';
 ```
 
-The server-generated operation UUID and employee actor, role `EMPLOYEE`, and channel `HTTP_API` are retained in both the outbox and delivered audit row. Sending the already-normalized phone creates no event. This is the first change-log slice; other employee fields and legacy write paths are not yet covered.
+The server-generated operation UUID and employee actor, role `EMPLOYEE`, and channel `HTTP_API` are retained in both the outbox and delivered audit row. Sending the already-normalized phone creates no event. Bulk approval keeps its single tenant- and office-scoped SQL update. It locks and reads eligible pending IDs first, then batch-inserts one `ATTENDANCE` audit event per updated row in the same transaction. Every event uses the approving admin, role `ADMIN`, channel `HTTP_API`, status change `PENDING` → `APPROVED`, and one shared server-generated correlation ID. The endpoint returns after the approval and outbox rows commit; audit log rows appear as the worker delivers them. Other legacy write paths and the audit query API remain uncovered.
 
 ## Tests and Postman
 
@@ -133,7 +133,7 @@ cd attendance-service
 .\gradlew.bat test
 ```
 
-The verified test suite covers tenant/role checks, profile field restrictions, employee CRUD, attendance decisions, tenant-scoped bulk SQL, punch consumer persistence, and the self-service phone outbox behavior (old/new values, same-value suppression, atomic enqueue, delivery, retry, replay, rollback on outbox failure, and two concurrent workers claiming distinct events). The HTTP integration test uses the real MySQL schema and consumer; live Kafka delivery was also exercised through the Compose gateway.
+The verified test suite covers tenant/role checks, profile field restrictions, employee CRUD, attendance decisions, tenant-scoped bulk SQL, punch consumer persistence, self-service phone outbox behavior, and bulk approval auditing. The bulk-audit integration scenario approves 500 records and verifies 500 delivered audit rows with the same admin actor and correlation ID; a separate scenario verifies approval rollback when outbox insertion fails. Outbox behavior tests also cover retry, replay, and concurrent workers claiming distinct events. The HTTP integration test uses the real MySQL schema and consumer; live Kafka delivery was also exercised through the Compose gateway.
 
 The standard Postman collection and environment exports are `postman/Attendance API.postman_collection.json` and `postman/Local.environment.json`. Import both files, then select **Local** as the active environment. The collection includes all 13 API requests, request chaining scripts, and collection defaults; environment-specific values can be edited in Postman without adding credentials to Git. Use the same JSON files with the Postman CLI:
 

@@ -11,6 +11,8 @@ import com.innovace.attendance_service.attendance.event.PunchType;
 import com.innovace.attendance_service.attendance.repository.AttendanceRepository;
 import com.innovace.attendance_service.attendance.service.AttendanceService;
 import com.innovace.attendance_service.attendance.service.PunchPublisher;
+import com.innovace.attendance_service.audit.service.AuditOperationContext;
+import com.innovace.attendance_service.audit.service.AuditService;
 import com.innovace.attendance_service.common.ActorContext;
 import com.innovace.attendance_service.common.ActorRole;
 import com.innovace.attendance_service.common.ApiException;
@@ -28,8 +30,6 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
-import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
-import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -40,19 +40,19 @@ public class AttendanceServiceImpl implements AttendanceService {
     private final EmployeeRepository employees;
     private final OfficeRepository offices;
     private final OfficeAdminRepository officeAdmins;
-    private final NamedParameterJdbcTemplate jdbc;
     private final PunchPublisher punchPublisher;
+    private final AuditService auditService;
     private final Clock clock;
 
     public AttendanceServiceImpl(AttendanceRepository attendance, EmployeeRepository employees,
-            OfficeRepository offices, OfficeAdminRepository officeAdmins, NamedParameterJdbcTemplate jdbc,
-            PunchPublisher punchPublisher, Clock clock) {
+            OfficeRepository offices, OfficeAdminRepository officeAdmins, PunchPublisher punchPublisher,
+            AuditService auditService, Clock clock) {
         this.attendance = attendance;
         this.employees = employees;
         this.offices = offices;
         this.officeAdmins = officeAdmins;
-        this.jdbc = jdbc;
         this.punchPublisher = punchPublisher;
+        this.auditService = auditService;
         this.clock = clock;
     }
 
@@ -112,19 +112,17 @@ public class AttendanceServiceImpl implements AttendanceService {
         }
         List<Long> allowedOfficeIds = officeAdmins.findOfficeIds(actor.tenantId(), actor.actorId());
         if (allowedOfficeIds.isEmpty()) return 0;
-        String sql = "UPDATE attendance_records ar "
-                + "JOIN office_admins oa ON oa.tenant_id = ar.tenant_id AND oa.office_id = ar.office_id "
-                + "SET ar.status = 'APPROVED', ar.approved_by_employee_id = :actorId, "
-                + "ar.approved_at_utc = :approvedAt, ar.updated_at_utc = :approvedAt "
-                + "WHERE ar.tenant_id = :tenantId AND oa.employee_id = :actorId "
-                + "AND ar.office_id IN (:officeIds) AND ar.id IN (:ids) AND ar.status = 'PENDING'";
-        MapSqlParameterSource parameters = new MapSqlParameterSource()
-                .addValue("actorId", actor.actorId())
-                .addValue("approvedAt", LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC))
-                .addValue("tenantId", actor.tenantId())
-                .addValue("officeIds", allowedOfficeIds)
-                .addValue("ids", ids);
-        return jdbc.update(sql, parameters);
+        List<Long> eligibleIds = attendance.findEligiblePendingIdsForUpdate(
+                actor.tenantId(), actor.actorId(), allowedOfficeIds, ids);
+        if (eligibleIds.isEmpty()) return 0;
+        LocalDateTime approvedAtUtc = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
+        int updated = attendance.bulkApprovePending(actor.tenantId(), actor.actorId(),
+                allowedOfficeIds, ids, approvedAtUtc);
+        if (updated != eligibleIds.size()) {
+            throw new IllegalStateException("Bulk approval count did not match the locked pending records");
+        }
+        auditService.recordAttendanceBulkApproval(actor, eligibleIds, auditService.createOperationContext());
+        return updated;
     }
 
     private EmployeeEntity requirePunchActor(ActorContext actor, long officeId) {
