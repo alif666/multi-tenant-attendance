@@ -1,0 +1,13 @@
+services:
+  backend-1:
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+  backend-2:
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+  backend-3:
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+  backend-4:
+    environment:
+      SPRING_PROFILES_ACTIVE: local

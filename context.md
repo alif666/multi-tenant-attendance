@@ -560,3 +560,52 @@ Finish audit capture for employee create/update, single attendance decisions, an
 - Added typed scheduler API responses and client methods, responsive page styling, and readable local-time display for UTC timestamps.
 - Verification: `npm.cmd run lint`, `npm.cmd run typecheck`, and `npm.cmd run build` in `attendance-client` all passed. React lint initially found hook memoization/effect issues; the callback dependencies and mount load were adjusted and lint passed on rerun. No browser end-to-end walkthrough was performed.
 - Next: manually exercise the page against the running backend and run the scheduler recovery acceptance scenarios before adding reviewer steps to README.
+## 2026-12-01 - Scheduler reviewer triggers and instructions
+
+### Completed
+
+- Added a local/test-only `POST /api/v1/scheduler/late-detection/review-runs` endpoint. Reviewers can scope a durable run to an assigned office and persist shared forced-failure and first-attempt pause controls for any worker.
+- Added Flyway V8 columns for those controls and consumed them through the scheduler repository. Forced failures are shared across workers; the one-time pause supports stopping the current lease owner during processing.
+- Added `compose.scheduler-review.yaml` to enable the local profile across all four backend services without exposing the trigger in the default profile.
+- Updated the Postman collection and README with reviewer commands, polling, database checks, and expected outcomes for all four scheduler scenarios.
+
+### Verification
+
+- Focused Gradle tests passed: `SchedulerReviewControllerIntegrationTest` and `LateSchedulerDstTest` (`BUILD SUCCESSFUL`). The integration test verifies the endpoint persists 5 forced failures and a 90-second pause.
+- `docker compose -f compose.yaml -f compose.scheduler-review.yaml config --quiet` succeeded; Docker printed a warning that its user config file was inaccessible.
+- `git diff --check` passed with only the LF-to-CRLF warning for `LateSchedulerService.java`.
+- The review endpoint has not been exercised against a rebuilt four-container stack. Forced retry exhaustion and manual recovery remain unverified live. Earlier live evidence recorded in this context: three scheduled slots completed all five seeded office work units without duplicate attendance; stopping a lease owner led another backend to complete the item with both owners in run history. The DST policy test passed.
+
+### Next
+
+- Reviewer command: `docker compose -f compose.yaml -f compose.scheduler-review.yaml up --build -d`.
+- Run the retry-exhaustion/manual-retry scenario from README if live verification is required; retain honest status until observed.
+## 2026-12-01 - Milestone 3 README review
+
+### Completed
+
+- Reviewed the assignment's Milestone 3 documentation requirements and acceptance checklist against the implementation and recorded verification notes.
+- Replaced stale README status and next-step text with current milestone status and the remaining audit/scheduler verification work.
+- Added a scheduler description covering its 15-minute UTC materializer, five-second workers, MySQL claims and leases, retry schedule, office-local late cutoff, actual Clock In handling, audit writes, and admin endpoints.
+- Clarified that `LATE` with a null Clock In is a provisional no-punch-at-check-time state, not a generated Clock In or end-of-day absence classification. Documented the current missed-slot catch-up behavior and its local-date limitation.
+- Expanded scale considerations for retention, partitioning/sharding, queue throughput, tenant fairness/isolation, and operations at a hypothetical billion active users; explicitly stated these are not implemented capabilities.
+- Updated reviewer scenario notes to distinguish recorded live three-slot and lease-recovery observations from the unverified live forced-retry/manual-recovery scenario. Clarified DST test is fixed-clock automated coverage and the current Postman collection has not had a full CLI run.
+
+### Verification
+
+- `git diff --check` passed. Git emitted existing LF-to-CRLF conversion warnings for the modified scheduler service and `context.md`.
+- No tests or live acceptance scenarios were run; this work changed documentation only.
+
+### Decisions and next task
+
+- README describes current behavior and limitations, including no end-of-day `ABSENT` transition and catch-up runs using the current office-local date.
+- Next: complete remaining audit write-path coverage, run the current Postman collection, and execute live retry exhaustion followed by manual recovery; keep acceptance claims limited to observed results.
+
+## 2026-12-01 - Live scheduler retry and DST verification
+
+- Rebuilt the four backend images and restarted the stack with `compose.scheduler-review.yaml`. All four backend services became healthy through the gateway; Flyway validated schema version 8 and reported it up to date.
+- Created reviewer run 73 for tenant 1 / office 101 with five forced failures. The run reached `FAILED`; its single work item reached attempt 5.
+- Called the manual retry endpoint for run 73. It returned `COMPLETED`, with the work item `COMPLETED` at attempt 1. A MySQL check for duplicate attendance employee/day rows for tenant 1 / office 101 / 2026-12-01 returned 0. Flyway V8 reports success=1.
+- Reran `..\\gradlew.bat --no-daemon -g ..\\.gradle-user-home test --tests com.innovace.attendance_service.scheduler.service.LateSchedulerDstTest` from `attendance-service`: `BUILD SUCCESSFUL`.
+- The live DST date scenario remains impractical to execute against the current wall clock (New York spring-forward date); deterministic scheduler-path coverage used fixed instants immediately before, at, and after 10:00 local on 2026-03-08.
+- Updated README status and reviewer instructions with these results. The reviewer-enabled Compose stack remains running with four backend instances.

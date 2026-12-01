@@ -668,9 +668,17 @@
       "response": []
     },
     {
-      "name": "Arm Local Scheduler Failure Injection",
-      "request": { "method": "POST", "header": [], "url": "{{base_url}}/api/v1/scheduler/late-detection/failure-injection" },
-      "response": []
+      "name": "Create Local Scheduler Review Run",
+      "request": { "method": "POST", "header": [
+        { "key": "X-Tenant-Id", "value": "{{tenant_id}}", "type": "text" },
+        { "key": "X-Actor-Id", "value": "{{admin_id}}", "type": "text" },
+        { "key": "X-Actor-Role", "value": "ADMIN", "type": "text" },
+        { "key": "Content-Type", "value": "application/json", "type": "text" }
+      ], "body": { "mode": "raw", "raw": "{\n  \"officeId\": {{office_id}},\n  \"forcedFailures\": {{scheduler_forced_failures}},\n  \"pauseFirstAttemptSeconds\": {{scheduler_pause_seconds}}\n}" }, "url": "{{base_url}}/api/v1/scheduler/late-detection/review-runs" },
+      "response": [],
+      "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+        "if (pm.response.code === 200) pm.collectionVariables.set('scheduler_run_id', pm.response.json().id.toString());"
+      ] } }]
     }
   ],
   "variable": [
@@ -707,6 +715,16 @@
     {
       "key": "office_id",
       "value": "101",
+      "type": "string"
+    },
+    {
+      "key": "scheduler_forced_failures",
+      "value": "5",
+      "type": "string"
+    },
+    {
+      "key": "scheduler_pause_seconds",
+      "value": "0",
       "type": "string"
     },
     {

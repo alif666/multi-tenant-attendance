@@ -2,7 +2,7 @@
 
 Implementation of the Engineering Assignment dated 29 Nov: a small multi-tenant attendance service with a cross-path change log and a distributed late-detection scheduler.
 
-> Project status: foundation and Milestone 0 attendance/employee APIs are implemented. Change log coverage is in progress; the distributed scheduler remains.
+> Project status: foundation and attendance APIs are implemented. The scheduler implementation and recovery controls are present, with verification status listed below. Change log coverage remains incomplete. This is an assignment prototype, not a production-scale service.
 
 ## Run locally
 
@@ -56,8 +56,8 @@ From the repository root, run `docker compose down` to stop the services while k
 | Environment and four instances | Done | Docker Compose starts MySQL, Redis, Kafka, four Spring Boot instances, and an Nginx gateway. |
 | Seed data and attendance APIs | Done | Feature-driven employee and attendance APIs use tenant-scoped identity headers; punches persist through Kafka. |
 | Change log coverage and query API | In progress | Employee phone changes, soft deactivation, queued Clock In events, and bulk attendance approvals use the transactional MySQL outbox with retryable delivery; other write paths remain. Admin audit explorer supports tenant and assigned-office scoped filters. |
-| Distributed scheduler and recovery | Not started | |
-| Automated tests and reviewer triggers | In progress | Focused API and service tests cover Milestone 0; change-log and scheduler scenarios remain. |
+| Distributed scheduler and recovery | Verified | Durable office/date work, claims, retries, tenant-scoped APIs, and local reviewer controls are implemented. Three scheduled runs, lease-owner recovery, and forced retry exhaustion followed by manual recovery have been observed live. |
+| Automated tests and reviewer triggers | Verified | Reviewer steps are documented below. The live retry/manual-recovery scenario and focused fixed-clock DST cutoff test passed. |
 
 ## Prerequisites
 
@@ -91,6 +91,16 @@ docker compose down
 ```
 
 The seed currently creates three tenants, five offices in five timezones, Monday-to-Friday schedules, 1,000 employees, one admin employee per office, and attendance rows with sample coordinates for the configured office workdays in the last seven calendar days. Seed timestamps are UTC fixture values; office-local time conversion belongs in the attendance API and scheduler logic.
+
+## Distributed late-detection scheduler
+
+Each backend has a UTC cron tick every 15 minutes and a worker tick every five seconds. The cron materializes a durable run per tenant and slot, then creates one work item per tenant/office/local work date. MySQL's unique keys prevent duplicate runs/items; workers claim items in short transactions using `FOR UPDATE SKIP LOCKED`, a two-minute lease, and an instance identifier. If a worker stops, another can reclaim its expired lease. Work attempts are bounded at five, with retry delays of 15, 30, 60, and 120 seconds. Run and per-office item history is stored in `late_scheduler_runs` and `late_scheduler_work`.
+
+For each item, the worker checks the configured office working day and evaluates the current instant in that office's IANA timezone against its configured `late_after_local_time` (seed default 10:00). At or before the cutoff, no late mark is made; after it, active employees without a Clock In receive an attendance row with `status=LATE` and a null `clock_in_at_utc`. The scheduler does not invent a Clock In time. If a Clock In arrives later, the queue consumer records its actual UTC timestamp and location on that attendance record and changes it to `PENDING` for review. A worker run after cutoff can mark a person late; this does not by itself establish whether they will remain absent for the whole day. There is no end-of-day `ABSENT` transition in this prototype.
+
+Late marks and scheduler audit-outbox events are written transactionally with the work item. Attendance uniqueness by tenant, employee, and work date prevents a second attendance row for repeat checks. The admin endpoints under `/api/v1/scheduler/late-detection` expose job metadata, visible run history/details, manual runs, and retry of failed items. The admin client has a Late detection page. Access is limited by tenant and assigned office. A failure/pause review endpoint is available only in `local` and `test` profiles.
+
+**Catch-up limitation:** missed 15-minute slots are materialized from the last persisted slot, but each created run's work date is calculated from the office's current local date when materialization happens. Thus catch-up recreates missed slot records and checks the current office date; it does not replay each slot against a historical office date. Holidays are out of scope. Working-day schedules are the source of truth.
 
 ## Milestone 0 API
 
@@ -149,7 +159,7 @@ cd attendance-service
 .\gradlew.bat test
 ```
 
-The verified test suite covers tenant/role checks, profile field restrictions, employee CRUD, attendance decisions, tenant-scoped bulk SQL, punch consumer persistence and Clock In auditing, self-service phone outbox behavior, and bulk approval auditing. The queued Clock In scenario verifies the delivered audit row retains the employee actor, `QUEUE_CONSUMER` channel, and punch event correlation ID. The bulk-audit integration scenario approves 500 records and verifies 500 delivered audit rows with the same admin actor and correlation ID; a separate scenario verifies approval rollback when outbox insertion fails. Outbox behavior tests also cover retry, replay, and concurrent workers claiming distinct events. The HTTP integration test uses the real MySQL schema and consumer; live Kafka delivery was also exercised through the Compose gateway.
+The recorded backend test runs cover tenant/role checks, profile field restrictions, employee CRUD, attendance decisions, tenant-scoped bulk SQL, punch consumer persistence and Clock In auditing, self-service phone outbox behavior, bulk approval auditing, scheduler cutoff policy, and reviewer endpoint persistence. The queued Clock In scenario verifies the delivered audit row retains the employee actor, `QUEUE_CONSUMER` channel, and punch event correlation ID. The bulk-audit integration scenario approves 500 records and verifies 500 delivered audit rows with the same admin actor and correlation ID; a separate scenario verifies approval rollback when outbox insertion fails. Outbox behavior tests also cover retry, replay, and concurrent workers claiming distinct events. Live Kafka delivery was exercised through the Compose gateway. See `context.md` for exact command scopes; the entire latest tree has not been rerun as one suite.
 
 The standard Postman collection and environment exports are `postman/Attendance API.postman_collection.json` and `postman/Local.environment.json`. Import both files, then select **Local** as the active environment. The collection includes 14 API requests, request chaining scripts, and collection defaults; environment-specific values can be edited in Postman without adding credentials to Git. Use the same JSON files with the Postman CLI:
 
@@ -159,7 +169,7 @@ postman environment lint postman/Local.environment.json
 postman collection run "postman/Attendance API.postman_collection.json" --environment postman/Local.environment.json --no-report-events --bail
 ```
 
-The existing verified run executed the original 13 requests with zero failures. The collection now also queries employee audit history after deactivation; this new request has not yet been run in the Postman CLI. The collection creates a unique test employee and removes it from active service before querying its history. It uses seeded tenant 1 admin employee 1 and office 101 by default; change its variables to test another tenant. Never add real credentials to the collection or environment.
+The existing verified run executed the original 13 requests with zero failures. The collection has since changed to include employee audit history and scheduler requests; the current collection has not been run end-to-end in the Postman CLI. The collection creates a unique test employee and deactivates it before querying its history. It uses seeded tenant 1 admin employee 1 and office 101 by default; change its variables to test another tenant. Never add real credentials to the collection or environment.
 
 ## Tests
 
@@ -167,22 +177,96 @@ The Gradle test command and expected successful result are documented above.
 
 ## Reviewer scenarios
 
-Use the Postman collection run above to demonstrate the API flows. For Kafka verification, confirm the created employee's Clock In/Out appears in the admin pending list before approving it, and verify the Clock In audit row identifies that employee with channel `QUEUE_CONSUMER`. For tenant isolation, switch `tenant_id` and `admin_id` to a different seeded tenant and verify the first tenant's employee IDs are returned as not found.
+The Postman collection includes **Create Local Scheduler Review Run**. The matching review endpoint is available only when Spring's `local` or `test` profile is active. Start the local stack with that endpoint enabled:
+
+```powershell
+docker compose -f compose.yaml -f compose.scheduler-review.yaml up --build -d
+```
+
+Use the Postman **Local** environment (`tenant_id=1`, `admin_id=1`, `office_id=101`). The review endpoint creates a durable run for an office assigned to that admin. `forcedFailures` and `pauseFirstAttemptSeconds` are stored with the run so any of the four workers can execute the scenario. Both controls are restricted to 5 failures and a 90-second pause, and the endpoint is absent from the default profile.
+
+### Three scheduled runs across four instances
+
+Keep all four backend services running and wait for three 15-minute scheduled slots. From a fresh slot baseline, this takes about 30 minutes. Query the run and item ledgers:
+
+```sql
+SELECT scheduled_at_utc, tenant_id, status, total_items, completed_items, failed_items, instances
+FROM late_scheduler_runs
+WHERE trigger_type = 'SCHEDULED'
+ORDER BY scheduled_at_utc DESC, tenant_id DESC
+LIMIT 12;
+
+SELECT r.scheduled_at_utc, w.tenant_id, w.office_id, w.work_date,
+       w.status, w.attempt_count, w.lease_owner
+FROM late_scheduler_runs r
+JOIN late_scheduler_work w ON w.run_id = r.id
+WHERE r.trigger_type = 'SCHEDULED'
+ORDER BY r.scheduled_at_utc DESC, w.tenant_id, w.office_id
+LIMIT 30;
+
+SELECT tenant_id, employee_id, work_date, COUNT(*)
+FROM attendance_records
+GROUP BY tenant_id, employee_id, work_date
+HAVING COUNT(*) > 1;
+```
+
+Recorded live verification in `context.md` reports three scheduled slots completed all five seeded office work units without duplicate attendance. The query above is the reviewer reproduction; confirm each slot has five completed units, each office appears once, and the duplicate query returns no rows. The `instances` JSON identifies workers that participated, but does not prove all four workers participated in every slot. Confirm all four `backend-*` services are up with `docker compose ps`.
+
+### Stop one instance during a claimed item
+
+In Postman, set `scheduler_forced_failures` to `0` and `scheduler_pause_seconds` to `90`, then send **Create Local Scheduler Review Run**. Poll **Get Late Scheduler Run** until its item is `CLAIMED`; note `lease_owner` and `lease_until_utc`. The owner prefix is the container hostname. Map it to a Compose service and stop it:
+
+```powershell
+1..4 | ForEach-Object {
+  $service = "backend-$_"
+  $container = (docker compose ps -q $service).Trim()
+  "${service}: $(docker exec $container hostname)"
+}
+docker compose stop backend-N
+```
+
+Replace `backend-N` with the service whose hostname matches `lease_owner`. After the lease expires (120 seconds), poll the run detail until another instance owns the item or it completes. Expected: the run finishes `COMPLETED`, the item shows `attempt_count` 2 or higher, and the run's `instances` list includes both owners. This recovery outcome has been observed live previously, as recorded in `context.md`. Restore the stopped worker with `docker compose start backend-N`.
+
+### Exhaust retries, then recover manually
+
+Set `scheduler_forced_failures` to `5` and `scheduler_pause_seconds` to `0`, then send **Create Local Scheduler Review Run**. The shared run counter forces all five attempts to fail across any workers; retries wait 15, 30, 60, and 120 seconds. Poll **Get Late Scheduler Run** until it reports `FAILED` (about four minutes). Send **Retry Failed Scheduler Items** for that run, then poll until it reports `COMPLETED`. The injected failures are exhausted before the manual retry, so the completed work is not failed again. This sequence was verified live on run 73: it reached `FAILED` at attempt 5, then completed after manual retry at attempt 1. The attendance uniqueness query for tenant 1, office 101, and 2026-12-01 returned zero duplicate employee/day rows.
+
+### DST cutoff
+
+Run the focused scheduler-path test with its fixed New York spring-forward clock. It checks the configured 10:00 local cutoff just before, exactly at, and just after the transition-day cutoff. `LateSchedulerDstTest` passed; this is automated fixed-clock coverage, not a live Compose DST run:
+
+```powershell
+cd attendance-service
+.\gradlew.bat test --tests com.innovace.attendance_service.scheduler.service.LateSchedulerDstTest
+```
+
+For the existing API/Postman flows, use the collection run above. For Kafka verification, confirm the created employee's Clock In/Out appears in the admin pending list before approving it, and verify the Clock In audit row identifies that employee with channel `QUEUE_CONSUMER`. For tenant isolation, switch `tenant_id` and `admin_id` to another seeded tenant and confirm the first tenant's employee IDs return not found.
 
 ## Design decisions and trade-offs
 
 The phone-change path uses a transactional outbox rather than inserting the audit row synchronously in the request. This makes the audit log eventually consistent by a short polling interval, but keeps delivery failures out of the request after a durable outbox write. The employee update and outbox insertion still fail together if MySQL cannot commit either. Each delivery atomically inserts the immutable audit row and marks the outbox event delivered; `SKIP LOCKED` lets four instances claim different events. Retries use 15, 30, 60, and 120 second delays and stop after five failed attempts. Failed rows remain inspectable and can be replayed. The outbox is not a substitute for a future tenant-scoped audit query API or capture on other legacy write paths.
 
+The scheduler uses MySQL as the durable coordination point so any healthy backend can claim pending or expired work. A claim is exclusive while its lease is valid; processing and attendance/audit writes share a transaction. If processing takes longer than the lease, another worker may reclaim the item, so transactional attendance uniqueness and status checks provide the final duplicate protection. A stopped worker can delay recovery until the lease expires.
+
 ## Assumptions
 
 - Office hours are 10:00–18:00 in the office timezone, on configured working days. Holidays are out of scope.
+- The scheduler uses each office's configured `late_after_local_time` cutoff (seeded as 10:00); it does not infer a Clock In timestamp. `LATE` with a null Clock In means no punch was present when checked after cutoff. End-of-day absence classification is not implemented.
+- Scheduled slots are UTC quarter-hours. Office local date is derived at run creation; missed-slot catch-up currently uses the current local date rather than each missed slot's historical date.
 - Authentication may be simulated, as allowed by the assignment.
-- Any additional assumptions or deliberate simplifications will be listed here.
 
 ## Scale considerations
 
-Document how data growth and retention, database and queue load, and tenant isolation would need to evolve around one billion active users. This prototype is not a claim that its local setup supports that production scale.
+The local deployment has one MySQL database, one Kafka broker, one Redis instance, four application containers, and a small synthetic seed. It has not been load-tested and does not support a claim of one billion active users. At that scale, the architecture would need at least:
+
+- **Data growth and retention:** partition attendance and audit data by time and tenant/shard; define retention, archival, and deletion policies; move old audit history to cheaper immutable storage while preserving indexed retrieval. Keep hot attendance indexes narrow and plan archival before partitions approach operational limits.
+- **Database capacity:** shard tenants across database clusters, route each tenant consistently, use replicas for read-heavy history queries, and isolate high-volume tenants onto dedicated capacity. Run schema changes and backfills shard by shard. Avoid a single global database as the write bottleneck.
+- **Queue and worker load:** partition punch events by tenant/employee key to preserve ordering, scale consumers by partition count, monitor lag, and use bounded retries plus a dead-letter/replay path. Scheduler work should be partitioned by tenant/office ranges with database claims scoped to those partitions; a single scheduler table/index would itself need sharding or partitioning.
+- **Tenant isolation and fairness:** carry tenant identity in every key and query, enforce it at routing and storage boundaries, test cross-tenant access continuously, and apply per-tenant quotas, concurrency limits, and separate queues/capacity so one noisy tenant cannot starve others.
+- **Operations:** deploy across multiple regions with explicit data residency and failover policy, monitor per-tenant latency/error/queue-lag/claim-age metrics, and test restore, resharding, and regional recovery. Keep identity/authentication production-grade instead of simulated headers.
+
+These are design directions, not implemented or measured capabilities of this prototype.
 
 ## Next steps
 
-Implement the complete change log across the now-established legacy write paths, then add the distributed late-detection scheduler. Follow-up work beyond the assignment baseline may include a scheduling UI, tamper-evident audit records, sensitive-field masking, metrics, or load testing.
+Complete audit capture for admin employee create/update, single attendance decisions, and queued Clock Out; add remaining tenant-load-isolation and latency evidence; run the current Postman collection; and execute the live retry-exhaustion/manual-recovery reviewer scenario. Follow-up work beyond the assignment baseline may include end-of-day absence classification, historical-date catch-up, tamper-evident audit records, sensitive-field masking, metrics, and load testing.
