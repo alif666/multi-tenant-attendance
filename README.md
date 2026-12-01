@@ -185,7 +185,7 @@ postman environment lint postman/Local.environment.json
 postman collection run "postman/Attendance API.postman_collection.json" --environment postman/Local.environment.json --no-report-events --bail
 ```
 
-The existing verified run executed the original 13 requests with zero failures. The collection has since changed to include employee audit history and scheduler requests; the current collection has not been run end-to-end in the Postman CLI. The collection creates a unique test employee and deactivates it before querying its history. It uses seeded tenant 1 admin employee 1 and office 101 by default; change its variables to test another tenant. Never add real credentials to the collection or environment.
+The current collection linted cleanly and completed all 20 requests with zero failures using Postman CLI 1.75.0 against the local Compose stack. It creates a unique test employee and deactivates it before querying its history. The Local environment defaults to seeded tenant 2 admin employee 3 and New York office 201; the pending-list script selects a seeded pending record if the test employee clocks in after the office's late cutoff. Change the environment values to test another tenant. Never add real credentials to the collection or environment.
 
 ## Tests
 
@@ -199,7 +199,7 @@ The Postman collection includes **Create Local Scheduler Review Run**. The match
 docker compose -f compose.yaml -f compose.scheduler-review.yaml up --build -d
 ```
 
-Use the Postman **Local** environment (`tenant_id=1`, `admin_id=1`, `office_id=101`). The review endpoint creates a durable run for an office assigned to that admin. `forcedFailures` and `pauseFirstAttemptSeconds` are stored with the run so any of the four workers can execute the scenario. Both controls are restricted to 5 failures and a 90-second pause, and the endpoint is absent from the default profile.
+Use the Postman **Local** environment (`tenant_id=2`, `admin_id=3`, `office_id=201`). The review endpoint creates a durable run for an office assigned to that admin. `forcedFailures` and `pauseFirstAttemptSeconds` are stored with the run so any of the four workers can execute the scenario. Both controls are restricted to 5 failures and a 90-second pause, and the endpoint is absent from the default profile.
 
 ### Three scheduled runs across four instances
 

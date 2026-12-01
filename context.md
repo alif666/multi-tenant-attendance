@@ -646,3 +646,28 @@ Issue tracking update: created GitHub issue [#5: 6-Milestone 1: Complete the ten
 - Attempted the README focused Gradle audit checks plus `PunchPersistenceConsumerTest`. Java compilation was up to date, but 10 integration tests failed during Spring context startup because MySQL was unreachable; 3 tests passed. `docker compose ps` confirmed Docker Desktop's Linux engine pipe is unavailable, so the required database services could not be started in this session.
 - No fresh end-to-end verification was achieved. Earlier test results in this file remain historical evidence from the prior session.
 - Next: start Docker Desktop, rerun the documented focused audit tests, and run the current Postman collection.
+
+## 2026-12-01 - Final audit and Postman verification
+
+### Completed
+
+- Re-ran the documented focused audit integration selections plus `PunchPersistenceConsumerTest` against the live Compose database: `BUILD SUCCESSFUL` (Gradle completed successfully).
+- Ran Postman CLI 1.75.0 against the local Compose gateway. The first run exposed that `List Pending` did not set `pending_attendance_id` when the just-created employee clocked in after Dhaka's late cutoff; the subsequent decision request was sent to `/attendance//decision` and returned 404, which previously had no assertion.
+- Updated the pending-list script to choose the created employee's pending row when available, otherwise a seeded pending row; added response assertions for single attendance decision and bulk approval.
+- Updated `postman/Local.environment.json` defaults to tenant 2 / admin 3 / employee 3 / New York office 201. Updated README to match and to state the current collection outcome.
+
+### Verification
+
+- `postman collection lint "postman/Attendance API.postman_collection.json"`: no issues, 0 errors, 0 warnings.
+- `postman environment lint postman/Local.environment.json`: no issues, 0 errors, 0 warnings.
+- `postman collection run "postman/Attendance API.postman_collection.json" --environment postman/Local.environment.json --no-report-events --bail`: 20 requests, 0 failed; 6 test scripts, 0 failed; 3 assertions, 0 failed.
+- Confirmed four backend containers, Nginx gateway, MySQL, Kafka, and Redis were running during verification.
+- Database spot check confirmed queued Clock In/Out timestamps and queue-consumer audit rows were persisted for the test employees. The assignment's DST fixed-clock test and historical scheduler recovery scenarios remain evidenced by earlier runs documented above; they were not repeated in this verification.
+
+### Remaining
+
+- No full unfiltered Gradle suite or new scheduler recovery scenario was run in this session.
+- `postman collection run` reports that Postman login is unavailable for publishing run details to Postman cloud; local execution and assertions pass without cloud login.
+- `git diff --check` is the final check before committing these documentation and Postman reliability updates.
+
+- Final git diff --check passed; Postman collection and environment lint both passed after the minimal formatting-preserving collection update.

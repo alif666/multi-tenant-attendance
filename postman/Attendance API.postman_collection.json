@@ -448,13 +448,14 @@
           "script": {
             "type": "text/javascript",
             "exec": [
-              "const createdId = pm.collectionVariables.get('created_employee_id');",
-              "if (pm.response.code === 200 && createdId) {",
-              "  const entries = pm.response.json();",
-              "  const createdEntry = entries.find(item => item.employeeId.toString() === createdId);",
-              "  const anotherEntry = entries.find(item => !createdEntry || item.id !== createdEntry.id);",
-              "  if (createdEntry) pm.collectionVariables.set('pending_attendance_id', createdEntry.id.toString());",
-              "  if (anotherEntry) pm.collectionVariables.set('bulk_attendance_id', anotherEntry.id.toString());",
+              "const createdId = pm.collectionVariables.get(\"created_employee_id\");",
+              "if (pm.response.code === 200) {",
+              "  const eligible = pm.response.json().filter(item => item.status === \"PENDING\");",
+              "  const createdEntry = eligible.find(item => item.employeeId.toString() === createdId);",
+              "  const decisionEntry = createdEntry || eligible[0];",
+              "  const bulkEntry = eligible.find(item => !decisionEntry || item.id !== decisionEntry.id) || decisionEntry;",
+              "  if (decisionEntry) pm.collectionVariables.set(\"pending_attendance_id\", decisionEntry.id.toString());",
+              "  if (bulkEntry) pm.collectionVariables.set(\"bulk_attendance_id\", bulkEntry.id.toString());",
               "}"
             ]
           }
@@ -510,7 +511,10 @@
           }
         }
       },
-      "response": []
+      "response": [],
+      "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+        "pm.test(\"pending attendance is decided successfully\", () => pm.response.to.have.status(200));"
+      ] } }]
     },
     {
       "name": "Bulk Approve",
@@ -560,7 +564,10 @@
           }
         }
       },
-      "response": []
+      "response": [],
+      "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+        "pm.test(\"bulk approval request succeeds\", () => pm.response.to.have.status(200));"
+      ] } }]
     },
     {
       "name": "Delete Employee",
