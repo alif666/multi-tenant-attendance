@@ -67,6 +67,7 @@ public class PunchPersistenceConsumer {
         if (record == null || record.getClockInAtUtc() == null) throw new IllegalStateException("Clock Out arrived before Clock In persistence");
         if (record.getClockOutAtUtc() != null) return;
         record.clockOut(atUtc, event.latitude(), event.longitude(), event.accuracyMeters());
-        attendance.save(record);
+        AttendanceEntity saved = attendance.save(record);
+        auditService.recordQueuedClockOut(event, saved.getId());
     }
 }

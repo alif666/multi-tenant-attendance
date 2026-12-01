@@ -609,3 +609,40 @@ Finish audit capture for employee create/update, single attendance decisions, an
 - Reran `..\\gradlew.bat --no-daemon -g ..\\.gradle-user-home test --tests com.innovace.attendance_service.scheduler.service.LateSchedulerDstTest` from `attendance-service`: `BUILD SUCCESSFUL`.
 - The live DST date scenario remains impractical to execute against the current wall clock (New York spring-forward date); deterministic scheduler-path coverage used fixed instants immediately before, at, and after 10:00 local on 2026-03-08.
 - Updated README status and reviewer instructions with these results. The reviewer-enabled Compose stack remains running with four backend instances.
+## 2026-12-01 - Milestone 1 audit completion slice
+
+### Completed
+
+- Created and switched to branch `6-milestone-1-change-log` from a clean `main`; no changes were committed.
+- Added transactional outbox capture for admin employee create/update, self-service first-name/last-name/phone changes, single attendance approval/rejection, and queued Clock Out. Employee updates record only changed fields; employee creation records new values against null old values. Clock Out retains the employee actor, `QUEUE_CONSUMER` channel, event timestamp, and punch event correlation ID.
+- Added integration coverage for these write paths, tenant isolation across record/actor filters and pagination, employee-create enqueue rollback, and the tenant-backlog latency probe. Extended cleanup for synthetic test rows and serialized shared-database integration tests.
+- Updated README with audit behavior, reliability trade-offs, focused test command, and local tenant-backlog measurements. No API routes changed, so Postman request definitions did not need updating.
+
+### Decisions
+
+- Retained the transactional outbox. Business writes and audit enqueue commit atomically; if enqueue fails, the business write rolls back. This protects against accepted unaudited changes but means an outbox write failure can fail the user request. Delivery remains asynchronous, retryable, and query results may lag.
+- Added common audit service helpers for future write paths while preserving explicit calls from existing repository, SQL, Kafka, and scheduler paths.
+- The local load probe seeds 5,000 synthetic audit rows plus 5,000 pending outbox rows for tenant 2, warms each request path, and compares 20-sample p95 measurements for tenant 1. This is a local regression probe, not production capacity evidence.
+
+### Verification
+
+- Focused Milestone 1 command from the README, selecting employee create/update, single decision, Clock Out, deactivation history, self-service, query filtering, tenant-backlog, 500-row bulk approval, rollback, and punch-consumer tests: `BUILD SUCCESSFUL` (13 tests).
+- Tenant-backlog probe in that run: query p95 `46 ms` baseline / `59 ms` loaded; profile-write p95 `67 ms` baseline / `45 ms` loaded. The synthetic load guardrail passed.
+- Separate employee create/update plus self-service audit run: `BUILD SUCCESSFUL` (2 integration tests). `git diff --check`: passed.
+- Postman CLI collection run was not performed. No live load test or production-scale benchmark was performed.
+
+### Remaining
+
+- The safety-first transactional outbox choice does not satisfy a literal interpretation that logging must never cause a request failure; the chosen rollback behavior is documented.
+- The full current Postman collection remains unverified. Scheduler retry/recovery verification remains part of Milestone 2 and is outside this branch's scope.
+- Review the uncommitted changes on `6-milestone-1-change-log`; do not commit until the user reviews them.
+Additional verification on 2026-12-01: after adding approval as well as rejection assertions and replaying the same Clock Out event to check idempotent audit capture, the selected singleAttendanceDecisionCapturesStatusTransitionAndAdminActor and queuedClockOutAuditUsesEmployeeActorAndQueueConsumerChannel tests passed (BUILD SUCCESSFUL, 2 tests).
+
+Issue tracking update: created GitHub issue [#5: 6-Milestone 1: Complete the tenant-safe change log](https://github.com/alif666/multi-tenant-attendance/issues/5). It is restricted to Milestone 1 change logging; its remaining closeout item is a current end-to-end Postman CLI run.
+### Commit session update - 2026-12-01
+
+- User authorized committing the pending Milestone 1 changes on branch `6-milestone-1-change-log`.
+- `git diff --check` passed.
+- Attempted the README focused Gradle audit checks plus `PunchPersistenceConsumerTest`. Java compilation was up to date, but 10 integration tests failed during Spring context startup because MySQL was unreachable; 3 tests passed. `docker compose ps` confirmed Docker Desktop's Linux engine pipe is unavailable, so the required database services could not be started in this session.
+- No fresh end-to-end verification was achieved. Earlier test results in this file remain historical evidence from the prior session.
+- Next: start Docker Desktop, rerun the documented focused audit tests, and run the current Postman collection.

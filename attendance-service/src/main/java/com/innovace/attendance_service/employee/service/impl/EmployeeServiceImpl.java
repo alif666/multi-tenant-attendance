@@ -4,7 +4,6 @@ import com.innovace.attendance_service.common.ActorContext;
 import com.innovace.attendance_service.common.ActorRole;
 import com.innovace.attendance_service.common.ApiException;
 import com.innovace.attendance_service.audit.service.AuditService;
-import com.innovace.attendance_service.audit.service.AuditOperationContext;
 import com.innovace.attendance_service.employee.domain.EmployeeEntity;
 import com.innovace.attendance_service.employee.dto.EmployeeCreateRequest;
 import com.innovace.attendance_service.employee.dto.EmployeeResponse;
@@ -16,6 +15,8 @@ import com.innovace.attendance_service.employee.repository.OfficeRepository;
 import com.innovace.attendance_service.employee.service.EmployeeService;
 import java.util.List;
 import java.util.Locale;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Objects;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -53,15 +54,25 @@ public class EmployeeServiceImpl implements EmployeeService {
             throw new ApiException(HttpStatus.BAD_REQUEST, "At least one permitted profile field is required");
         }
         EmployeeEntity employee = findEmployee(actor.tenantId(), actor.actorId());
-        String oldPhone = employee.getPhone();
-        if (request.getFirstName() != null) employee.setFirstName(requireNonBlank(request.getFirstName(), "firstName"));
-        if (request.getLastName() != null) employee.setLastName(requireNonBlank(request.getLastName(), "lastName"));
-        if (request.getPhone() != null) employee.setPhone(request.getPhone().isBlank() ? null : request.getPhone().trim());
-        EmployeeEntity saved = employeeRepository.save(employee);
-        if (!Objects.equals(oldPhone, saved.getPhone())) {
-            AuditOperationContext operationContext = auditService.createOperationContext();
-            auditService.recordEmployeePhoneChange(actor, saved.getId(), oldPhone, saved.getPhone(), operationContext);
+        Map<String, Object> changedFields = new LinkedHashMap<>();
+        if (request.getFirstName() != null) {
+            String newFirstName = requireNonBlank(request.getFirstName(), "firstName");
+            addChange(changedFields, "firstName", employee.getFirstName(), newFirstName);
+            employee.setFirstName(newFirstName);
         }
+        if (request.getLastName() != null) {
+            String newLastName = requireNonBlank(request.getLastName(), "lastName");
+            addChange(changedFields, "lastName", employee.getLastName(), newLastName);
+            employee.setLastName(newLastName);
+        }
+        if (request.getPhone() != null) {
+            String newPhone = request.getPhone().isBlank() ? null : request.getPhone().trim();
+            addChange(changedFields, "phone", employee.getPhone(), newPhone);
+            employee.setPhone(newPhone);
+        }
+        EmployeeEntity saved = employeeRepository.save(employee);
+        auditService.recordEmployeeChange(actor, saved.getId(), "UPDATE", changedFields,
+                auditService.createOperationContext());
         return response(saved);
     }
 
@@ -93,7 +104,18 @@ public class EmployeeServiceImpl implements EmployeeService {
                 requireNonBlank(request.lastName(), "lastName"), normalizeEmail(request.email()),
                 request.phone() == null || request.phone().isBlank() ? null : request.phone().trim(),
                 request.active() == null || request.active());
-        return response(employeeRepository.save(employee));
+        EmployeeEntity saved = employeeRepository.save(employee);
+        Map<String, Object> changedFields = new LinkedHashMap<>();
+        addChange(changedFields, "officeId", null, saved.getOfficeId());
+        addChange(changedFields, "employeeNumber", null, saved.getEmployeeNumber());
+        addChange(changedFields, "firstName", null, saved.getFirstName());
+        addChange(changedFields, "lastName", null, saved.getLastName());
+        addChange(changedFields, "email", null, saved.getEmail());
+        addChange(changedFields, "phone", null, saved.getPhone());
+        addChange(changedFields, "active", null, saved.isActive());
+        auditService.recordEmployeeChange(actor, saved.getId(), "CREATE", changedFields,
+                auditService.createOperationContext());
+        return response(saved);
     }
 
     @Override
@@ -103,6 +125,14 @@ public class EmployeeServiceImpl implements EmployeeService {
         EmployeeEntity employee = findEmployee(actor.tenantId(), employeeId);
         requireAdminOffice(actor, employee.getOfficeId());
         ensureUnique(actor.tenantId(), request.employeeNumber(), request.email(), employeeId);
+        Map<String, Object> changedFields = new LinkedHashMap<>();
+        addChange(changedFields, "officeId", employee.getOfficeId(), request.officeId());
+        addChange(changedFields, "employeeNumber", employee.getEmployeeNumber(), request.employeeNumber().trim());
+        addChange(changedFields, "firstName", employee.getFirstName(), requireNonBlank(request.firstName(), "firstName"));
+        addChange(changedFields, "lastName", employee.getLastName(), requireNonBlank(request.lastName(), "lastName"));
+        addChange(changedFields, "email", employee.getEmail(), normalizeEmail(request.email()));
+        addChange(changedFields, "phone", employee.getPhone(), request.phone() == null || request.phone().isBlank() ? null : request.phone().trim());
+        addChange(changedFields, "active", employee.isActive(), request.active());
         employee.setOfficeId(request.officeId());
         employee.setEmployeeNumber(request.employeeNumber().trim());
         employee.setFirstName(requireNonBlank(request.firstName(), "firstName"));
@@ -110,7 +140,10 @@ public class EmployeeServiceImpl implements EmployeeService {
         employee.setEmail(normalizeEmail(request.email()));
         employee.setPhone(request.phone() == null || request.phone().isBlank() ? null : request.phone().trim());
         employee.setActive(request.active());
-        return response(employeeRepository.save(employee));
+        EmployeeEntity saved = employeeRepository.save(employee);
+        auditService.recordEmployeeChange(actor, saved.getId(), "UPDATE", changedFields,
+                auditService.createOperationContext());
+        return response(saved);
     }
 
     @Override
@@ -162,5 +195,12 @@ public class EmployeeServiceImpl implements EmployeeService {
     }
 
     private String normalizeEmail(String email) { return email.trim().toLowerCase(Locale.ROOT); }
+    private void addChange(Map<String, Object> fields, String name, Object oldValue, Object newValue) {
+        if (Objects.equals(oldValue, newValue)) return;
+        Map<String, Object> change = new LinkedHashMap<>();
+        change.put("old", oldValue);
+        change.put("new", newValue);
+        fields.put(name, change);
+    }
     private EmployeeResponse response(EmployeeEntity employee) { return EmployeeResponse.from(employee); }
 }

@@ -38,22 +38,6 @@ public class AuditServiceImpl implements AuditService {
 
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
-    public void recordEmployeePhoneChange(ActorContext actor, long employeeId, String oldPhone,
-                                          String newPhone, AuditOperationContext operationContext) {
-        if (Objects.equals(oldPhone, newPhone)) return;
-
-        Map<String, Object> phoneChange = new LinkedHashMap<>();
-        phoneChange.put("old", oldPhone);
-        phoneChange.put("new", newPhone);
-        String changedFields = objectMapper.writeValueAsString(Map.of("phone", phoneChange));
-
-        outboxRepository.save(new AuditOutboxEntry(actor.tenantId(), "EMPLOYEE", Long.toString(employeeId),
-                "UPDATE", changedFields, "USER", Long.toString(actor.actorId()), actor.role().name(),
-                "HTTP_API", operationContext.correlationId()));
-    }
-
-    @Override
-    @Transactional(propagation = Propagation.MANDATORY)
     public void recordEmployeeDeactivation(ActorContext actor, long employeeId, boolean oldActive,
                                            boolean newActive, AuditOperationContext operationContext) {
         if (oldActive == newActive) return;
@@ -62,6 +46,16 @@ public class AuditServiceImpl implements AuditService {
         outboxRepository.save(new AuditOutboxEntry(actor.tenantId(), "EMPLOYEE", Long.toString(employeeId),
                 "UPDATE", changedFields, "USER", Long.toString(actor.actorId()), actor.role().name(),
                 "HTTP_API", operationContext.correlationId()));
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void recordEmployeeChange(ActorContext actor, long employeeId, String action,
+                                     Map<String, Object> changedFields, AuditOperationContext operationContext) {
+        if (changedFields.isEmpty()) return;
+        outboxRepository.save(new AuditOutboxEntry(actor.tenantId(), "EMPLOYEE", Long.toString(employeeId),
+                action, objectMapper.writeValueAsString(changedFields), "USER", Long.toString(actor.actorId()),
+                actor.role().name(), "HTTP_API", operationContext.correlationId()));
     }
 
     @Override
@@ -90,6 +84,17 @@ public class AuditServiceImpl implements AuditService {
 
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
+    public void recordAttendanceDecision(ActorContext actor, long attendanceId, String oldStatus, String newStatus,
+                                         AuditOperationContext operationContext) {
+        String changedFields = objectMapper.writeValueAsString(Map.of("status", Map.of(
+                "old", oldStatus, "new", newStatus)));
+        outboxRepository.save(new AuditOutboxEntry(actor.tenantId(), "ATTENDANCE", Long.toString(attendanceId),
+                "UPDATE", changedFields, "USER", Long.toString(actor.actorId()), actor.role().name(),
+                "HTTP_API", operationContext.correlationId()));
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
     public void recordQueuedClockIn(PunchEvent event, long attendanceId, String action, String oldStatus, String newStatus) {
         Map<String, Object> changedFields = new LinkedHashMap<>();
         changedFields.put("clockInAtUtc", change(null, LocalDateTime.ofInstant(event.occurredAt(), ZoneOffset.UTC)));
@@ -100,6 +105,20 @@ public class AuditServiceImpl implements AuditService {
 
         outboxRepository.save(new AuditOutboxEntry(event.tenantId(), "ATTENDANCE", Long.toString(attendanceId),
                 action, objectMapper.writeValueAsString(changedFields), "USER", Long.toString(event.employeeId()),
+                "EMPLOYEE", "QUEUE_CONSUMER", event.eventId().toString(),
+                LocalDateTime.ofInstant(event.occurredAt(), ZoneOffset.UTC)));
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void recordQueuedClockOut(PunchEvent event, long attendanceId) {
+        Map<String, Object> changedFields = new LinkedHashMap<>();
+        changedFields.put("clockOutAtUtc", change(null, LocalDateTime.ofInstant(event.occurredAt(), ZoneOffset.UTC)));
+        changedFields.put("clockOutLatitude", change(null, event.latitude()));
+        changedFields.put("clockOutLongitude", change(null, event.longitude()));
+        changedFields.put("clockOutAccuracyMeters", change(null, event.accuracyMeters()));
+        outboxRepository.save(new AuditOutboxEntry(event.tenantId(), "ATTENDANCE", Long.toString(attendanceId),
+                "UPDATE", objectMapper.writeValueAsString(changedFields), "USER", Long.toString(event.employeeId()),
                 "EMPLOYEE", "QUEUE_CONSUMER", event.eventId().toString(),
                 LocalDateTime.ofInstant(event.occurredAt(), ZoneOffset.UTC)));
     }

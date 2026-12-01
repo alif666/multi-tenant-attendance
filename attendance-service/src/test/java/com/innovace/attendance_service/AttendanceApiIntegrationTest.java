@@ -30,7 +30,10 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.times;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.resttestclient.TestRestTemplate;
@@ -51,6 +54,7 @@ import com.innovace.attendance_service.attendance.service.PunchPublisher;
                 "attendance.audit-outbox.initial-delay-ms=3600000"})
 @ActiveProfiles("integration")
 @AutoConfigureTestRestTemplate
+@Execution(ExecutionMode.SAME_THREAD)
 class AttendanceApiIntegrationTest {
     @Autowired TestRestTemplate http;
     @Autowired EmployeeRepository employees;
@@ -65,6 +69,12 @@ class AttendanceApiIntegrationTest {
     private final List<Long> createdEmployeeIds = new ArrayList<>();
     private final List<Long> createdAttendanceIds = new ArrayList<>();
     private final List<String> createdAuditActorIds = new ArrayList<>();
+
+    @BeforeEach
+    void removePressureRowsLeftByOlderProbeRuns() {
+        Long employeeId = jdbc.queryForObject("SELECT id FROM employees WHERE tenant_id=2 AND office_id=201 ORDER BY id LIMIT 1", Long.class);
+        cleanupPriorTenantPressureRows(employeeId);
+    }
 
     @Test
     void schedulerMetadataAndRunHistoryRequireAdminIdentity() {
@@ -176,7 +186,7 @@ class AttendanceApiIntegrationTest {
                 "/api/v1/audit?entityType=EMPLOYEE&recordId=" + employeeId, 1, 1, "ADMIN", null);
         assertEquals(HttpStatus.OK, history.getStatusCode());
         Map<String, Object> body = history.getBody();
-        assertEquals(2, ((Number) body.get("totalElements")).intValue());
+        assertEquals(3, ((Number) body.get("totalElements")).intValue());
         Map<String, Object> row = (Map<String, Object>) ((List<?>) body.get("items")).get(0);
         assertEquals("UPDATE", row.get("action"));
         assertEquals("1", row.get("actorId"));
@@ -192,12 +202,90 @@ class AttendanceApiIntegrationTest {
         assertEquals(HttpStatus.NO_CONTENT, http.exchange("/api/v1/employees/" + employeeId, HttpMethod.DELETE,
                 new HttpEntity<>(headers(1, 1, "ADMIN")), Void.class).getStatusCode());
         auditOutboxWorker.drain();
-        assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM audit_outbox WHERE entity_type='EMPLOYEE' " +
+        assertEquals(3, jdbc.queryForObject("SELECT COUNT(*) FROM audit_outbox WHERE entity_type='EMPLOYEE' " +
                 "AND record_id=? AND status='DELIVERED'", Integer.class, Long.toString(employeeId)));
         assertEquals(HttpStatus.NOT_FOUND, request(HttpMethod.GET,
                 "/api/v1/audit?entityType=EMPLOYEE&recordId=" + employeeId, 2, 3, "ADMIN", null).getStatusCode());
         assertEquals(HttpStatus.NOT_FOUND, request(HttpMethod.GET,
                 "/api/v1/audit?entityType=EMPLOYEE&recordId=" + employeeId, 1, 2, "ADMIN", null).getStatusCode());
+    }
+
+    @Test
+    void adminEmployeeCreateAndUpdateCaptureChangedFieldsAndActor() throws Exception {
+        long employeeId = createEmployee("AC-" + UUID.randomUUID(), "create-audit-" + UUID.randomUUID() + "@example.test");
+        String newFirstName = "Changed-" + UUID.randomUUID().toString().substring(0, 8);
+        Map<String, Object> update = Map.of("officeId", 101, "employeeNumber", "AU-" + UUID.randomUUID(),
+                "firstName", newFirstName, "lastName", "Test", "email", "updated-audit-" + UUID.randomUUID() + "@example.test",
+                "phone", "+8801700000005", "active", true);
+        assertEquals(HttpStatus.OK, request(HttpMethod.PUT, "/api/v1/employees/" + employeeId,
+                1, 1, "ADMIN", update).getStatusCode());
+        auditOutboxWorker.drain();
+
+        List<Map<String, Object>> outbox = jdbc.queryForList("SELECT action, changed_fields, actor_id, actor_role, channel, correlation_id " +
+                "FROM audit_outbox WHERE tenant_id=1 AND entity_type='EMPLOYEE' AND record_id=? ORDER BY id",
+                Long.toString(employeeId));
+        assertEquals(List.of("CREATE", "UPDATE"), outbox.stream().map(row -> row.get("action")).toList());
+        var createdFields = objectMapper.readTree((String) outbox.getFirst().get("changed_fields"));
+        assertTrue(createdFields.path("firstName").path("old").isNull());
+        assertEquals("API", createdFields.path("firstName").path("new").asText());
+        assertEquals("1", outbox.getFirst().get("actor_id"));
+        assertEquals("ADMIN", outbox.getFirst().get("actor_role"));
+        assertEquals("HTTP_API", outbox.getFirst().get("channel"));
+        assertNotNull(outbox.getFirst().get("correlation_id"));
+
+        var updatedFields = objectMapper.readTree((String) outbox.get(1).get("changed_fields"));
+        assertEquals("API", updatedFields.path("firstName").path("old").asText());
+        assertEquals(newFirstName, updatedFields.path("firstName").path("new").asText());
+        assertEquals("1", outbox.get(1).get("actor_id"));
+
+        Map<String, Object> deliveredUpdate = jdbc.queryForMap("SELECT actor_id, actor_role, channel, correlation_id " +
+                "FROM audit_log_entries WHERE tenant_id=1 AND entity_type='EMPLOYEE' AND record_id=? AND action='UPDATE'",
+                Long.toString(employeeId));
+        assertEquals("1", deliveredUpdate.get("actor_id"));
+        assertEquals("ADMIN", deliveredUpdate.get("actor_role"));
+        assertEquals("HTTP_API", deliveredUpdate.get("channel"));
+        assertNotNull(deliveredUpdate.get("correlation_id"));
+    }
+
+    @Test
+    void singleAttendanceDecisionCapturesStatusTransitionAndAdminActor() throws Exception {
+        long employeeId = createEmployee("SD-" + UUID.randomUUID(), "decision-" + UUID.randomUUID() + "@example.test");
+        jdbc.update("INSERT INTO attendance_records (tenant_id, office_id, employee_id, work_date, status) " +
+                "VALUES (1, 101, ?, '2099-01-05', 'PENDING')", employeeId);
+        Long attendanceId = jdbc.queryForObject("SELECT id FROM attendance_records WHERE tenant_id=1 " +
+                "AND employee_id=? AND work_date='2099-01-05'", Long.class, employeeId);
+        createdAttendanceIds.add(attendanceId);
+        jdbc.update("INSERT INTO attendance_records (tenant_id, office_id, employee_id, work_date, status) " +
+                "VALUES (1, 101, ?, '2099-01-07', 'PENDING')", employeeId);
+        Long approvedAttendanceId = jdbc.queryForObject("SELECT id FROM attendance_records WHERE tenant_id=1 " +
+                "AND employee_id=? AND work_date='2099-01-07'", Long.class, employeeId);
+        createdAttendanceIds.add(approvedAttendanceId);
+
+        ResponseEntity<Map<String, Object>> response = request(HttpMethod.PATCH,
+                "/api/v1/attendance/" + attendanceId + "/decision", 1, 1, "ADMIN", Map.of("decision", "REJECTED"));
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        ResponseEntity<Map<String, Object>> approval = request(HttpMethod.PATCH,
+                "/api/v1/attendance/" + approvedAttendanceId + "/decision", 1, 1, "ADMIN", Map.of("decision", "APPROVED"));
+        assertEquals(HttpStatus.OK, approval.getStatusCode());
+        auditOutboxWorker.drain();
+        Map<String, Object> entry = jdbc.queryForMap("SELECT changed_fields, actor_id, actor_role, channel, correlation_id " +
+                "FROM audit_log_entries WHERE tenant_id=1 AND entity_type='ATTENDANCE' AND record_id=? " +
+                "AND actor_id='1' ORDER BY id DESC LIMIT 1", Long.toString(attendanceId));
+        var fields = objectMapper.readTree((String) entry.get("changed_fields"));
+        assertEquals("PENDING", fields.path("status").path("old").asText());
+        assertEquals("REJECTED", fields.path("status").path("new").asText());
+        assertEquals("ADMIN", entry.get("actor_role"));
+        assertEquals("HTTP_API", entry.get("channel"));
+        assertNotNull(entry.get("correlation_id"));
+        Map<String, Object> approvedEntry = jdbc.queryForMap("SELECT changed_fields, actor_role, channel, correlation_id " +
+                "FROM audit_log_entries WHERE tenant_id=1 AND entity_type='ATTENDANCE' AND record_id=? " +
+                "AND actor_id='1' ORDER BY id DESC LIMIT 1", Long.toString(approvedAttendanceId));
+        var approvedFields = objectMapper.readTree((String) approvedEntry.get("changed_fields"));
+        assertEquals("PENDING", approvedFields.path("status").path("old").asText());
+        assertEquals("APPROVED", approvedFields.path("status").path("new").asText());
+        assertEquals("ADMIN", approvedEntry.get("actor_role"));
+        assertEquals("HTTP_API", approvedEntry.get("channel"));
+        assertNotNull(approvedEntry.get("correlation_id"));
     }
 
     @Test
@@ -237,6 +325,117 @@ class AttendanceApiIntegrationTest {
         ResponseEntity<Map<String, Object>> otherTenant = request(HttpMethod.GET,
                 "/api/v1/audit?entityType=EMPLOYEE&recordId=" + employeeId, 2, 3, "ADMIN", null);
         assertEquals(HttpStatus.NOT_FOUND, otherTenant.getStatusCode(), "Cross-tenant employee history remains undiscoverable");
+
+        long tenantTwoEmployeeId = jdbc.queryForObject("SELECT id FROM employees WHERE tenant_id=2 AND office_id=201 ORDER BY id LIMIT 1", Long.class);
+        assertEquals(HttpStatus.NOT_FOUND, request(HttpMethod.GET,
+                "/api/v1/audit?entityType=EMPLOYEE&recordId=" + tenantTwoEmployeeId, 1, 1, "ADMIN", null).getStatusCode());
+        String tenantTwoActor = "busy-tenant-" + UUID.randomUUID();
+        createdAuditActorIds.add(tenantTwoActor);
+        jdbc.update("INSERT INTO audit_log_entries (tenant_id, entity_type, record_id, action, changed_fields, actor_type, actor_id, actor_role, occurred_at_utc, channel, correlation_id) " +
+                "VALUES (2, 'EMPLOYEE', ?, 'UPDATE', JSON_OBJECT('phone', JSON_OBJECT('old','1','new','2')), 'USER', ?, 'ADMIN', UTC_TIMESTAMP(6), 'HTTP_API', ?)",
+                Long.toString(tenantTwoEmployeeId), tenantTwoActor, UUID.randomUUID().toString());
+        ResponseEntity<Map<String, Object>> foreignActorFilter = request(HttpMethod.GET,
+                "/api/v1/audit?actorId=" + tenantTwoActor + "&page=0&size=1", 1, 1, "ADMIN", null);
+        assertEquals(0, ((Number) foreignActorFilter.getBody().get("totalElements")).intValue());
+        assertTrue(((List<?>) foreignActorFilter.getBody().get("items")).isEmpty());
+        ResponseEntity<Map<String, Object>> foreignActorPage = request(HttpMethod.GET,
+                "/api/v1/audit?actorId=" + tenantTwoActor + "&page=4&size=1", 1, 1, "ADMIN", null);
+        assertEquals(0, ((Number) foreignActorPage.getBody().get("totalElements")).intValue());
+        assertTrue(((List<?>) foreignActorPage.getBody().get("items")).isEmpty());
+    }
+
+    @Test
+    void tenantTwoAuditBacklogDoesNotLeakOrMateriallySlowTenantOneRequests() {
+        long employeeId = createEmployee("L-" + UUID.randomUUID(), "load-test-" + UUID.randomUUID() + "@example.test");
+        String foreignActor = "load-tenant-two-" + UUID.randomUUID();
+        createdAuditActorIds.add(foreignActor);
+        long tenantTwoEmployeeId = jdbc.queryForObject("SELECT id FROM employees WHERE tenant_id=2 AND office_id=201 ORDER BY id LIMIT 1", Long.class);
+        cleanupPriorTenantPressureRows(tenantTwoEmployeeId);
+        long[] queryBaseline = measureAuditQueries(foreignActor);
+        long[] writeBaseline = measureProfileWrites(employeeId, 20);
+
+        List<Integer> rows = java.util.stream.IntStream.range(0, 5000).boxed().toList();
+        jdbc.batchUpdate("INSERT INTO audit_log_entries (tenant_id, entity_type, record_id, action, changed_fields, actor_type, actor_id, actor_role, occurred_at_utc, channel, correlation_id) " +
+                        "VALUES (2, 'EMPLOYEE', ?, 'UPDATE', JSON_OBJECT('syntheticLoad', JSON_OBJECT('old',null,'new',true)), 'USER', ?, 'ADMIN', UTC_TIMESTAMP(6), 'HTTP_API', ?)",
+                rows, 500, (ps, index) -> {
+                    ps.setString(1, Long.toString(tenantTwoEmployeeId));
+                    ps.setString(2, foreignActor);
+                    ps.setString(3, UUID.randomUUID().toString());
+                });
+        jdbc.batchUpdate("INSERT INTO audit_outbox (tenant_id, entity_type, record_id, action, changed_fields, actor_type, actor_id, actor_role, occurred_at_utc, channel, correlation_id, status, attempt_count, next_attempt_at_utc) " +
+                        "VALUES (2, 'EMPLOYEE', ?, 'UPDATE', JSON_OBJECT('syntheticLoad', JSON_OBJECT('old',null,'new',true)), 'USER', ?, 'EMPLOYEE', UTC_TIMESTAMP(6), 'HTTP_API', ?, 'PENDING', 0, UTC_TIMESTAMP(6))",
+                rows, 500, (ps, index) -> {
+                    ps.setString(1, Long.toString(tenantTwoEmployeeId));
+                    ps.setString(2, foreignActor);
+                    ps.setString(3, UUID.randomUUID().toString());
+                });
+
+        long[] queryUnderTenantTwoLoad = measureAuditQueries(foreignActor);
+        long[] writeUnderTenantTwoLoad = measureProfileWrites(employeeId, 40);
+        long queryBaselineP95 = percentile95(queryBaseline);
+        long queryLoadedP95 = percentile95(queryUnderTenantTwoLoad);
+        long writeBaselineP95 = percentile95(writeBaseline);
+        long writeLoadedP95 = percentile95(writeUnderTenantTwoLoad);
+        System.out.printf("Audit isolation local probe: tenant 2 rows=5000; tenant 1 query p95 baseline=%dms loaded=%dms; " +
+                        "tenant 1 profile-write p95 baseline=%dms loaded=%dms%n",
+                queryBaselineP95, queryLoadedP95, writeBaselineP95, writeLoadedP95);
+        assertTrue(queryLoadedP95 <= Math.max(queryBaselineP95 * 5, queryBaselineP95 + 100),
+                "Tenant 2's 5,000-row audit backlog materially increased tenant 1 audit-query latency: " +
+                        queryBaselineP95 + "ms -> " + queryLoadedP95 + "ms p95");
+        assertTrue(writeLoadedP95 <= Math.max(writeBaselineP95 * 5, writeBaselineP95 + 100),
+                "Tenant 2's 5,000-row outbox backlog materially increased tenant 1 audit-write request latency: " +
+                        writeBaselineP95 + "ms -> " + writeLoadedP95 + "ms p95");
+    }
+
+    private long[] measureAuditQueries(String actorId) {
+        for (int i = 0; i < 3; i++) {
+            ResponseEntity<Map<String, Object>> warmup = request(HttpMethod.GET,
+                    "/api/v1/audit?actorId=" + actorId + "&page=0&size=20", 1, 1, "ADMIN", null);
+            assertEquals(HttpStatus.OK, warmup.getStatusCode());
+        }
+        long[] elapsed = new long[20];
+        for (int i = 0; i < elapsed.length; i++) {
+            long start = System.nanoTime();
+            ResponseEntity<Map<String, Object>> response = request(HttpMethod.GET,
+                    "/api/v1/audit?actorId=" + actorId + "&page=0&size=20", 1, 1, "ADMIN", null);
+            elapsed[i] = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            assertEquals(HttpStatus.OK, response.getStatusCode());
+            assertEquals(0, ((Number) response.getBody().get("totalElements")).intValue());
+        }
+        return elapsed;
+    }
+
+    private void cleanupPriorTenantPressureRows(long tenantTwoEmployeeId) {
+        // Remove only the exact synthetic signature used by the probe before it gained tagged fields/actor IDs.
+        String predicate = "tenant_id=2 AND entity_type='EMPLOYEE' AND record_id=? AND actor_id=record_id " +
+                "AND actor_role='EMPLOYEE' AND channel='HTTP_API' " +
+                "AND JSON_UNQUOTE(JSON_EXTRACT(changed_fields, '$.phone.old'))='1' " +
+                "AND JSON_UNQUOTE(JSON_EXTRACT(changed_fields, '$.phone.new'))='2'";
+        jdbc.update("DELETE FROM audit_log_entries WHERE " + predicate, Long.toString(tenantTwoEmployeeId));
+        jdbc.update("DELETE FROM audit_outbox WHERE " + predicate, Long.toString(tenantTwoEmployeeId));
+    }
+
+    private long[] measureProfileWrites(long employeeId, int startPhoneSuffix) {
+        for (int i = 0; i < 3; i++) {
+            ResponseEntity<Map<String, Object>> warmup = request(HttpMethod.PATCH, "/api/v1/employees/me",
+                    1, employeeId, "EMPLOYEE", Map.of("phone", "+880170000" + (startPhoneSuffix + i)));
+            assertEquals(HttpStatus.OK, warmup.getStatusCode());
+        }
+        long[] elapsed = new long[20];
+        for (int i = 0; i < elapsed.length; i++) {
+            long start = System.nanoTime();
+            ResponseEntity<Map<String, Object>> response = request(HttpMethod.PATCH, "/api/v1/employees/me",
+                    1, employeeId, "EMPLOYEE", Map.of("phone", "+880170000" + (startPhoneSuffix + i)));
+            elapsed[i] = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            assertEquals(HttpStatus.OK, response.getStatusCode());
+        }
+        return elapsed;
+    }
+
+    private long percentile95(long[] values) {
+        long[] sorted = values.clone();
+        java.util.Arrays.sort(sorted);
+        return sorted[(int) Math.ceil(sorted.length * 0.95) - 1];
     }
 
     private long createAttendanceInOffice(long officeId) {
@@ -287,15 +486,53 @@ class AttendanceApiIntegrationTest {
     }
 
     @Test
+    void queuedClockOutAuditUsesEmployeeActorAndQueueConsumerChannel() throws Exception {
+        long employeeId = createEmployee("QAO-" + UUID.randomUUID(), "queue-out-" + UUID.randomUUID() + "@example.test");
+        LocalDate workDate = LocalDate.of(2099, 1, 6);
+        PunchEvent clockIn = new PunchEvent(UUID.randomUUID(), 1, employeeId, 101, workDate,
+                com.innovace.attendance_service.attendance.event.PunchType.CLOCK_IN,
+                java.time.Instant.parse("2099-01-06T04:00:00Z"), new BigDecimal("23.810300"),
+                new BigDecimal("90.412500"), new BigDecimal("8.00"));
+        consumer.consume(objectMapper.writeValueAsString(clockIn));
+        Long attendanceId = jdbc.queryForObject("SELECT id FROM attendance_records WHERE tenant_id=1 " +
+                "AND employee_id=? AND work_date=?", Long.class, employeeId, workDate);
+        createdAttendanceIds.add(attendanceId);
+
+        UUID eventId = UUID.randomUUID();
+        PunchEvent clockOut = new PunchEvent(eventId, 1, employeeId, 101, workDate,
+                com.innovace.attendance_service.attendance.event.PunchType.CLOCK_OUT,
+                java.time.Instant.parse("2099-01-06T12:00:00Z"), new BigDecimal("23.810400"),
+                new BigDecimal("90.412600"), new BigDecimal("6.00"));
+        consumer.consume(objectMapper.writeValueAsString(clockOut));
+        consumer.consume(objectMapper.writeValueAsString(clockOut));
+        auditOutboxWorker.drain();
+
+        Map<String, Object> entry = jdbc.queryForMap("SELECT changed_fields, actor_type, actor_id, actor_role, channel, correlation_id " +
+                "FROM audit_log_entries WHERE tenant_id=1 AND entity_type='ATTENDANCE' AND record_id=? AND correlation_id=?",
+                Long.toString(attendanceId), eventId.toString());
+        var fields = objectMapper.readTree((String) entry.get("changed_fields"));
+        assertTrue(fields.path("clockOutAtUtc").path("new").asText().startsWith("2099-01-06T12:00:00"));
+        assertEquals("USER", entry.get("actor_type"));
+        assertEquals(Long.toString(employeeId), entry.get("actor_id"));
+        assertEquals("EMPLOYEE", entry.get("actor_role"));
+        assertEquals("QUEUE_CONSUMER", entry.get("channel"));
+        assertEquals(eventId.toString(), entry.get("correlation_id"));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM audit_log_entries WHERE tenant_id=1 " +
+                "AND entity_type='ATTENDANCE' AND record_id=? AND correlation_id=?", Integer.class,
+                Long.toString(attendanceId), eventId.toString()));
+    }
+
+    @Test
     void selfPhoneChangesAreAuditedAtomicallyAndOnlyWhenTheNormalizedValueChanges() throws Exception {
         long employeeId = createEmployee("AUD-" + UUID.randomUUID(), "audit-" + UUID.randomUUID() + "@example.test");
         HttpHeaders changeHeaders = headers(1, employeeId, "EMPLOYEE");
+        String changedFirstName = "Profile-" + UUID.randomUUID().toString().substring(0, 8);
         ResponseEntity<Map<String, Object>> changed = http.exchange("/api/v1/employees/me", HttpMethod.PATCH,
-                new HttpEntity<>(Map.of("phone", "  +8801700000044  "), changeHeaders),
+                new HttpEntity<>(Map.of("phone", "  +8801700000044  ", "firstName", changedFirstName), changeHeaders),
                 new ParameterizedTypeReference<>() {});
         assertEquals(HttpStatus.OK, changed.getStatusCode());
         assertEquals("+8801700000044", changed.getBody().get("phone"));
-        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM audit_outbox WHERE tenant_id = 1 " +
+        assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM audit_outbox WHERE tenant_id = 1 " +
                 "AND entity_type = 'EMPLOYEE' AND record_id = ? AND status = 'PENDING'", Integer.class, Long.toString(employeeId)));
         auditOutboxWorker.drain();
 
@@ -305,15 +542,15 @@ class AttendanceApiIntegrationTest {
         assertEquals(HttpStatus.OK, unchanged.getStatusCode());
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM audit_log_entries WHERE tenant_id = 1 " +
                 "AND entity_type = 'EMPLOYEE' AND record_id = ? AND action = 'UPDATE'", Integer.class, Long.toString(employeeId)));
-        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM audit_outbox WHERE tenant_id = 1 " +
+        assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM audit_outbox WHERE tenant_id = 1 " +
                 "AND entity_type = 'EMPLOYEE' AND record_id = ? AND status = 'DELIVERED'", Integer.class, Long.toString(employeeId)));
         auditOutboxWorker.drain();
-        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM audit_log_entries WHERE tenant_id = 1 " +
+        assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM audit_log_entries WHERE tenant_id = 1 " +
                 "AND entity_type = 'EMPLOYEE' AND record_id = ?", Integer.class, Long.toString(employeeId)));
 
         Map<String, Object> audit = jdbc.queryForMap("SELECT tenant_id, changed_fields, actor_type, actor_id, " +
                 "actor_role, channel, correlation_id FROM audit_log_entries WHERE tenant_id = 1 " +
-                "AND entity_type = 'EMPLOYEE' AND record_id = ?", Long.toString(employeeId));
+                "AND entity_type = 'EMPLOYEE' AND record_id = ? AND action='UPDATE' ORDER BY id DESC LIMIT 1", Long.toString(employeeId));
         assertEquals(1L, ((Number) audit.get("tenant_id")).longValue());
         assertEquals("USER", audit.get("actor_type"));
         assertEquals(Long.toString(employeeId), audit.get("actor_id"));
@@ -324,6 +561,8 @@ class AttendanceApiIntegrationTest {
         var fields = objectMapper.readTree((String) audit.get("changed_fields"));
         assertEquals("+8801700000000", fields.path("phone").path("old").asText());
         assertEquals("+8801700000044", fields.path("phone").path("new").asText());
+        assertEquals("API", fields.path("firstName").path("old").asText());
+        assertEquals(changedFirstName, fields.path("firstName").path("new").asText());
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM audit_log_entries WHERE tenant_id = 2 " +
                 "AND entity_type = 'EMPLOYEE' AND record_id = ?", Integer.class, Long.toString(employeeId)));
 
@@ -366,7 +605,7 @@ class AttendanceApiIntegrationTest {
         assertEquals("FAILED", jdbc.queryForObject("SELECT status FROM audit_outbox WHERE id = ?", String.class, failedOutboxId));
         auditOutboxDeliveryService.replayFailed(failedOutboxId);
         auditOutboxWorker.drain();
-        assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM audit_log_entries WHERE tenant_id = 1 " +
+        assertEquals(3, jdbc.queryForObject("SELECT COUNT(*) FROM audit_log_entries WHERE tenant_id = 1 " +
                 "AND entity_type = 'EMPLOYEE' AND record_id = ?", Integer.class, Long.toString(employeeId)));
     }
 
@@ -472,15 +711,50 @@ class AttendanceApiIntegrationTest {
         }
     }
 
+    @Test
+    void employeeCreateAndAuditEnqueueRollBackTogetherWhenOutboxInsertFails() {
+        String suffix = UUID.randomUUID().toString();
+        String employeeNumber = "CF-" + suffix.substring(0, 8);
+        Map<String, Object> body = Map.of("officeId", 101, "employeeNumber", employeeNumber,
+                "firstName", "Atomic", "lastName", "Audit", "email", "create-failure-" + suffix + "@example.test",
+                "phone", "+8801700000042", "active", true);
+        jdbc.execute("CREATE TRIGGER trg_test_reject_employee_outbox BEFORE INSERT ON audit_outbox " +
+                "FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'forced employee audit failure'");
+        try {
+            ResponseEntity<Map<String, Object>> response = request(HttpMethod.POST,
+                    "/api/v1/employees", 1, 1, "ADMIN", body);
+            assertTrue(response.getStatusCode().is5xxServerError());
+            assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM employees WHERE tenant_id=1 AND employee_number=?",
+                    Integer.class, employeeNumber));
+        } finally {
+            jdbc.execute("DROP TRIGGER trg_test_reject_employee_outbox");
+        }
+    }
+
     @AfterEach
     void cleanTestRows() {
-        if (!createdAuditActorIds.isEmpty()) jdbc.update("DELETE FROM audit_log_entries WHERE actor_id IN (" +
-                String.join(",", createdAuditActorIds.stream().map(id -> "?").toList()) + ")", createdAuditActorIds.toArray());
+        if (!createdAuditActorIds.isEmpty()) {
+            String ids = String.join(",", java.util.Collections.nCopies(createdAuditActorIds.size(), "?"));
+            jdbc.update("DELETE FROM audit_log_entries WHERE actor_id IN (" + ids + ")", createdAuditActorIds.toArray());
+            jdbc.update("DELETE FROM audit_outbox WHERE actor_id IN (" + ids + ")", createdAuditActorIds.toArray());
+        }
+        if (!createdAttendanceIds.isEmpty()) {
+            String ids = String.join(",", java.util.Collections.nCopies(createdAttendanceIds.size(), "?"));
+            jdbc.update("DELETE FROM audit_log_entries WHERE tenant_id=1 AND entity_type='ATTENDANCE' AND record_id IN (" + ids + ")", createdAttendanceIds.toArray());
+            jdbc.update("DELETE FROM audit_outbox WHERE tenant_id=1 AND entity_type='ATTENDANCE' AND record_id IN (" + ids + ")", createdAttendanceIds.toArray());
+        }
         if (!createdAttendanceIds.isEmpty()) jdbc.update("DELETE FROM attendance_records WHERE id IN (" +
                 String.join(",", createdAttendanceIds.stream().map(id -> "?").toList()) + ")", createdAttendanceIds.toArray());
         if (!createdEmployeeIds.isEmpty()) {
+            String ids = String.join(",", java.util.Collections.nCopies(createdEmployeeIds.size(), "?"));
+            jdbc.update("DELETE FROM audit_log_entries WHERE tenant_id=1 AND entity_type='EMPLOYEE' AND record_id IN (" + ids + ")", createdEmployeeIds.stream().map(String::valueOf).toArray());
+            jdbc.update("DELETE FROM audit_outbox WHERE tenant_id=1 AND entity_type='EMPLOYEE' AND record_id IN (" + ids + ")", createdEmployeeIds.stream().map(String::valueOf).toArray());
+            jdbc.update("DELETE FROM audit_log_entries WHERE tenant_id=1 AND entity_type='ATTENDANCE' AND record_id IN " +
+                    "(SELECT CAST(id AS CHAR) FROM attendance_records WHERE tenant_id=1 AND employee_id IN (" + ids + "))", createdEmployeeIds.toArray());
+            jdbc.update("DELETE FROM audit_outbox WHERE tenant_id=1 AND entity_type='ATTENDANCE' AND record_id IN " +
+                    "(SELECT CAST(id AS CHAR) FROM attendance_records WHERE tenant_id=1 AND employee_id IN (" + ids + "))", createdEmployeeIds.toArray());
             jdbc.update("DELETE FROM attendance_records WHERE tenant_id = 1 AND employee_id IN (" +
-                    String.join(",", createdEmployeeIds.stream().map(id -> "?").toList()) + ")", createdEmployeeIds.toArray());
+                    ids + ")", createdEmployeeIds.toArray());
             employees.deleteAllById(createdEmployeeIds);
         }
     }

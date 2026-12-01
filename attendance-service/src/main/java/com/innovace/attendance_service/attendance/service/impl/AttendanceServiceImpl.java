@@ -99,8 +99,12 @@ public class AttendanceServiceImpl implements AttendanceService {
         if (!"PENDING".equals(record.getStatus())) {
             throw new ApiException(HttpStatus.CONFLICT, "Only pending entries can be decided");
         }
+        String oldStatus = record.getStatus();
         record.decide(request.decision(), actor.actorId(), LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
-        return AttendanceResponse.from(attendance.save(record));
+        AttendanceEntity saved = attendance.save(record);
+        auditService.recordAttendanceDecision(actor, saved.getId(), oldStatus, saved.getStatus(),
+                auditService.createOperationContext());
+        return AttendanceResponse.from(saved);
     }
 
     @Override
